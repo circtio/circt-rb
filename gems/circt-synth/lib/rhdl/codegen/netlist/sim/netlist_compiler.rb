@@ -17,7 +17,7 @@ require_relative 'netlist_interpreter'
 
 module RHDL
   module Codegen
-    module Structure
+    module Netlist
       # Try to load the compiler extension
       unless const_defined?(:NETLIST_COMPILER_AVAILABLE)
         _compiler_loaded = begin

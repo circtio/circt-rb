@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# FIRRTL/RTL-level JIT compiler with Cranelift backend
+# RTL-level JIT compiler with Cranelift backend
 #
 # This simulator generates native machine code at load time using Cranelift,
 # eliminating all interpretation dispatch overhead. The generated code
@@ -14,35 +14,35 @@ module RHDL
   module Codegen
     module CIRCT
       # Try to load JIT extension
-      FIRRTL_JIT_AVAILABLE = begin
-        require_relative 'firrtl_jit/lib/firrtl_jit'
+      RTL_JIT_AVAILABLE = begin
+        require_relative 'rtl_jit/lib/rtl_jit'
         true
       rescue LoadError
         false
       end
 
       # Wrapper class that uses Cranelift JIT if available
-      class FirrtlJitWrapper
+      class RtlJitWrapper
         attr_reader :ir_json
 
         def initialize(ir_json)
           @ir_json = ir_json
 
-          if FIRRTL_JIT_AVAILABLE
-            @sim = FirrtlJit.new(ir_json)
+          if RTL_JIT_AVAILABLE
+            @sim = RtlJit.new(ir_json)
           else
             # Fallback to interpreter
-            require_relative 'firrtl_interpreter'
-            @sim = FirrtlInterpreterWrapper.new(ir_json)
+            require_relative 'rtl_interpreter'
+            @sim = RtlInterpreterWrapper.new(ir_json)
           end
         end
 
         def native?
-          FIRRTL_JIT_AVAILABLE
+          RTL_JIT_AVAILABLE
         end
 
         def backend
-          FIRRTL_JIT_AVAILABLE ? :cranelift_jit : :interpreter
+          RTL_JIT_AVAILABLE ? :cranelift_jit : :interpreter
         end
 
         def poke(name, value)

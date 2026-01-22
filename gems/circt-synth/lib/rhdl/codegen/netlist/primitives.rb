@@ -2,7 +2,7 @@
 
 module RHDL
   module Codegen
-    module Structure
+    module Netlist
       module Primitives
         AND = :and
         OR = :or

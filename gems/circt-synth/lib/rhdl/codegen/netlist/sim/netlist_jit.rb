@@ -9,7 +9,7 @@ require_relative 'netlist_interpreter'
 
 module RHDL
   module Codegen
-    module Structure
+    module Netlist
       # Try to load the JIT extension
       unless const_defined?(:NETLIST_JIT_AVAILABLE)
         _jit_loaded = begin

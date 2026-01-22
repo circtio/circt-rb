@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# FIRRTL/RTL-level bytecode interpreter with Rust backend
+# RTL-level bytecode interpreter with Rust backend
 #
 # This simulator operates at the RTL level, interpreting Behavior IR using
 # a stack-based bytecode interpreter. It's faster than gate-level netlist
@@ -12,29 +12,29 @@ module RHDL
   module Codegen
     module CIRCT
       # Try to load interpreter extension
-      FIRRTL_INTERPRETER_AVAILABLE = begin
-        require_relative 'firrtl_interpreter/lib/firrtl_interpreter'
+      RTL_INTERPRETER_AVAILABLE = begin
+        require_relative 'rtl_interpreter/lib/rtl_interpreter'
         true
       rescue LoadError
         false
       end
 
       # Wrapper class that uses Rust interpreter if available
-      class FirrtlInterpreterWrapper
+      class RtlInterpreterWrapper
         attr_reader :ir_json
 
         def initialize(ir_json)
           @ir_json = ir_json
 
-          if FIRRTL_INTERPRETER_AVAILABLE
-            @sim = FirrtlInterpreter.new(ir_json)
+          if RTL_INTERPRETER_AVAILABLE
+            @sim = RtlInterpreter.new(ir_json)
           else
-            @sim = RubyFirrtlSim.new(ir_json)
+            @sim = RubyRtlSim.new(ir_json)
           end
         end
 
         def native?
-          FIRRTL_INTERPRETER_AVAILABLE
+          RTL_INTERPRETER_AVAILABLE
         end
 
         def poke(name, value)
@@ -121,7 +121,7 @@ module RHDL
       end
 
       # Ruby fallback simulator for when native extension is not available
-      class RubyFirrtlSim
+      class RubyRtlSim
         def initialize(json)
           @ir = JSON.parse(json, symbolize_names: true)
           @signals = {}

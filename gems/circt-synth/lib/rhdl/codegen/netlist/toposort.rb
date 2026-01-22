@@ -2,7 +2,7 @@
 
 module RHDL
   module Codegen
-    module Structure
+    module Netlist
       module Toposort
         def self.schedule(gates)
           output_to_gate = {}

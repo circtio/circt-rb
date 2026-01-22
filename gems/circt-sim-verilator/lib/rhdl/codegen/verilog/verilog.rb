@@ -4,7 +4,7 @@ require_relative "ir"
 
 module RHDL
   module Codegen
-    module Behavior
+    module Verilog
       module Verilog
       VERILOG_KEYWORDS = %w[
         always and assign begin buf case casex casez cmos deassign default defparam

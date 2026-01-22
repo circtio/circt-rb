@@ -10,14 +10,14 @@
 # up to 64 test vectors simultaneously.
 #
 # Usage:
-#   sim = RHDL::Codegen::Structure::NetlistInterpreter.new(ir.to_json, 64)
-#   sim = RHDL::Codegen::Structure::NetlistInterpreterWrapper.new(ir, lanes: 64)
+#   sim = RHDL::Codegen::Netlist::NetlistInterpreter.new(ir.to_json, 64)
+#   sim = RHDL::Codegen::Netlist::NetlistInterpreterWrapper.new(ir, lanes: 64)
 
 require_relative '../primitives'
 
 module RHDL
   module Codegen
-    module Structure
+    module Netlist
       # Try to load the native extension
       unless const_defined?(:NETLIST_INTERPRETER_AVAILABLE)
         _native_loaded = begin
@@ -58,27 +58,44 @@ module RHDL
           @ir = ir.is_a?(String) ? JSON.parse(ir, symbolize_names: true) : ir
           @lanes = lanes
           @lane_mask = (1 << lanes) - 1
-          @nets = Array.new(@ir[:net_count] || @ir.net_count, 0)
+          @nets = Array.new(ir_get(:net_count), 0)
           parse_ir
         end
 
         def parse_ir
-          @gates = @ir[:gates] || @ir.gates
-          @dffs = @ir[:dffs] || @ir.dffs
-          @sr_latches = @ir[:sr_latches] || []
-          @inputs = @ir[:inputs] || @ir.inputs
-          @outputs = @ir[:outputs] || @ir.outputs
-          @schedule = @ir[:schedule] || @ir.schedule
+          @gates = ir_get(:gates)
+          @dffs = ir_get(:dffs)
+          @sr_latches = ir_get(:sr_latches) || []
+          @inputs = ir_get(:inputs)
+          @outputs = ir_get(:outputs)
+          @schedule = ir_get(:schedule)
         end
+
+        private
+
+        def ir_get(key)
+          if @ir.respond_to?(key)
+            @ir.send(key)
+          elsif @ir.respond_to?(:[])
+            @ir[key] || @ir[key.to_s]
+          end
+        end
+
+        public
 
         def poke(name, value)
           nets = @inputs[name.to_s] || @inputs[name.to_sym]
           raise "Unknown input: #{name}" unless nets
 
+          # Handle array values (lane-indexed)
+          val = value.is_a?(Array) ? value.first : value
+          val = val.to_i & @lane_mask
+
           if nets.length == 1
-            @nets[nets.first] = value & @lane_mask
+            @nets[nets.first] = val
           else
-            nets.each { |net| @nets[net] = value & @lane_mask }
+            # Multi-bit bus: each net gets a bit from the value
+            nets.each_with_index { |net, i| @nets[net] = (val >> i) & 1 == 1 ? @lane_mask : 0 }
           end
         end
 
@@ -238,6 +255,12 @@ module RHDL
           @sim.stats
         end
       end
+
+      # Backward compatibility aliases
+      SimCPU = RubyNetlistSimulator
+      SimCPUNative = NetlistInterpreter if const_defined?(:NetlistInterpreter)
+      SimCPUNativeWrapper = NetlistInterpreterWrapper
+      NATIVE_SIM_AVAILABLE = NETLIST_INTERPRETER_AVAILABLE
     end
   end
 end

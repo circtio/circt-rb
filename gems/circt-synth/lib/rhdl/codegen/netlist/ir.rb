@@ -4,7 +4,7 @@ require 'json'
 
 module RHDL
   module Codegen
-    module Structure
+    module Netlist
     Gate = Struct.new(:type, :inputs, :output, :value, keyword_init: true)
     DFF = Struct.new(:d, :q, :rst, :en, :async_reset, :reset_value, keyword_init: true)
     SRLatch = Struct.new(:s, :r, :en, :q, :qn, keyword_init: true)

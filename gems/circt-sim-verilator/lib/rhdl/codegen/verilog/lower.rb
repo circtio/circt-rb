@@ -5,7 +5,7 @@ require_relative "ir"
 
 module RHDL
   module Codegen
-    module Behavior
+    module Verilog
       class Lower
       def initialize(component_class, top_name: nil)
         @component_class = component_class

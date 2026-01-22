@@ -2,7 +2,7 @@
 
 module RHDL
   module Codegen
-    module Behavior
+    module Verilog
       module IR
       class ModuleDef
         attr_reader :name, :ports, :nets, :regs, :assigns, :processes, :reg_ports, :instances,

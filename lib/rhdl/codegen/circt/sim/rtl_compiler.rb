@@ -1,37 +1,37 @@
 # frozen_string_literal: true
 
-# FIRRTL JIT Compiler with Rust backend
+# RTL Compiler with Rust backend
 #
 # This simulator generates specialized Rust code for the circuit and compiles
 # it at runtime for maximum simulation performance. Unlike the interpreter,
 # this approach eliminates all interpretation overhead.
 
 require 'json'
-require_relative 'firrtl_interpreter'  # For IRToJson module
+require_relative 'rtl_interpreter'  # For IRToJson module
 
 module RHDL
   module Codegen
     module CIRCT
       # Try to load compiler extension
-      FIRRTL_COMPILER_AVAILABLE = begin
-        require_relative 'firrtl_compiler/lib/firrtl_compiler'
+      RTL_COMPILER_AVAILABLE = begin
+        require_relative 'rtl_compiler/lib/rtl_compiler'
         true
       rescue LoadError
         false
       end
 
-      # Wrapper class that uses Rust JIT compiler if available
-      class FirrtlCompilerWrapper
+      # Wrapper class that uses Rust AOT compiler if available
+      class RtlCompilerWrapper
         attr_reader :ir_json
 
         def initialize(ir_json)
           @ir_json = ir_json
 
-          unless FIRRTL_COMPILER_AVAILABLE
-            raise LoadError, "FIRRTL Compiler native extension not available. Run 'rake native:build' to build it."
+          unless RTL_COMPILER_AVAILABLE
+            raise LoadError, "RTL Compiler native extension not available. Run 'rake native:build' to build it."
           end
 
-          @sim = ::FirrtlCompiler.new(ir_json)
+          @sim = ::RtlCompiler.new(ir_json)
         end
 
         def native?
