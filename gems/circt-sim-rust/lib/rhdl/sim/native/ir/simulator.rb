@@ -15,27 +15,28 @@ require 'fiddle/import'
 require 'rbconfig'
 
 module RHDL
-  module Codegen
-    module IR
-      def self.sim_lib_name(base)
-        case RbConfig::CONFIG['host_os']
-        when /darwin/ then "#{base}.dylib"
-        when /mswin|mingw/ then "#{base}.dll"
-        else "#{base}.so"
+  module Sim
+    module Native
+      module IR
+        def self.sim_lib_name(base)
+          case RbConfig::CONFIG['host_os']
+          when /darwin/ then "#{base}.dylib"
+          when /mswin|mingw/ then "#{base}.dll"
+          else "#{base}.so"
+          end
         end
-      end
 
-      def self.sim_backend_available?(lib_path)
-        return false unless File.exist?(lib_path)
+        def self.sim_backend_available?(lib_path)
+          return false unless File.exist?(lib_path)
 
-        _test_lib = Fiddle.dlopen(lib_path)
-        _test_lib['sim_create']
-        _test_lib['sim_signal']
-        _test_lib['sim_exec']
-        true
-      rescue Fiddle::DLError
-        false
-      end
+          _test_lib = Fiddle.dlopen(lib_path)
+          _test_lib['sim_create']
+          _test_lib['sim_signal']
+          _test_lib['sim_exec']
+          true
+        rescue Fiddle::DLError
+          false
+        end
 
       IR_INTERPRETER_EXT_DIR = File.expand_path('ir_interpreter/lib', __dir__)
       IR_INTERPRETER_LIB_NAME = sim_lib_name('ir_interpreter')
@@ -49,17 +50,12 @@ module RHDL
       COMPILER_LIB_NAME = sim_lib_name('ir_compiler')
       COMPILER_LIB_PATH = File.join(COMPILER_EXT_DIR, COMPILER_LIB_NAME)
 
-      IR_INTERPRETER_AVAILABLE = sim_backend_available?(IR_INTERPRETER_LIB_PATH)
+      INTERPRETER_AVAILABLE = sim_backend_available?(IR_INTERPRETER_LIB_PATH)
       JIT_AVAILABLE = sim_backend_available?(JIT_LIB_PATH)
       COMPILER_AVAILABLE = sim_backend_available?(COMPILER_LIB_PATH)
 
-      # Backwards compatibility aliases
-      RTL_INTERPRETER_AVAILABLE = IR_INTERPRETER_AVAILABLE
-      IR_JIT_AVAILABLE = JIT_AVAILABLE
-      IR_COMPILER_AVAILABLE = COMPILER_AVAILABLE
-
       # Unified IR simulator wrapper for interpreter, JIT and compiler backends.
-      class IrSimulator
+      class Simulator
         attr_reader :ir_json, :sub_cycles, :input_format, :effective_input_format
 
         RUNNER_KIND_NONE = 0
@@ -160,7 +156,7 @@ module RHDL
 
         BACKEND_CONFIGS = {
           interpreter: {
-            available: IR_INTERPRETER_AVAILABLE,
+            available: INTERPRETER_AVAILABLE,
             lib_path: IR_INTERPRETER_LIB_PATH,
             native_symbol: :interpret,
             label: 'interpreter'
@@ -929,15 +925,15 @@ module RHDL
 
       class << self
         def input_format_for_backend(backend, env: ENV)
-          IrSimulator.input_format_for_backend(backend, env: env)
+          Simulator.input_format_for_backend(backend, env: env)
         end
 
         def resolve_input_format(backend, explicit_input_format = nil, env: ENV)
-          IrSimulator.resolve_input_format(backend, explicit_input_format, env: env)
+          Simulator.resolve_input_format(backend, explicit_input_format, env: env)
         end
 
         def sim_json(ir_obj, backend: :interpreter, format: nil, env: ENV)
-          input_format = format ? IrSimulator.normalize_input_format(format) : input_format_for_backend(backend, env: env)
+          input_format = format ? Simulator.normalize_input_format(format) : input_format_for_backend(backend, env: env)
           case input_format
           when :circt
             circt_runtime_json(ir_obj)
@@ -961,7 +957,7 @@ module RHDL
             raise ArgumentError, 'CIRCT runtime JSON must include circt_json_version and non-empty modules' if malformed_circt_runtime_payload?(payload)
           end
 
-          require_relative '../../circt/runtime_json' unless defined?(RHDL::Codegen::CIRCT::RuntimeJSON)
+          require_relative '../../../codegen/circt/runtime_json' unless defined?(RHDL::Codegen::CIRCT::RuntimeJSON)
           RHDL::Codegen::CIRCT::RuntimeJSON.dump(circt_nodes_for_runtime(ir_obj))
         end
 
@@ -1000,6 +996,7 @@ module RHDL
           ir_obj.respond_to?(:modules) &&
             Array(ir_obj.modules).all? { |mod| mod.class.name.to_s.include?('::CIRCT::IR::') }
         end
+      end
       end
     end
   end

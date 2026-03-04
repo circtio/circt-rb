@@ -4,60 +4,56 @@ require 'json'
 require 'fiddle'
 require 'fiddle/import'
 require 'rbconfig'
-require_relative '../primitives'
+require_relative '../../../codegen/netlist/primitives'
 
 module RHDL
-  module Codegen
-    module Netlist
-      class << self
-        def native_lib_name(base)
-          case RbConfig::CONFIG['host_os']
-          when /darwin/ then "#{base}.dylib"
-          when /mswin|mingw/ then "#{base}.dll"
-          else "#{base}.so"
+  module Sim
+    module Native
+      module Netlist
+        class << self
+          def native_lib_name(base)
+            case RbConfig::CONFIG['host_os']
+            when /darwin/ then "#{base}.dylib"
+            when /mswin|mingw/ then "#{base}.dll"
+            else "#{base}.so"
+            end
+          end
+
+          def sim_backend_available?(lib_path)
+            return false unless File.exist?(lib_path)
+
+            lib = Fiddle.dlopen(lib_path)
+            lib['sim_create']
+            lib['sim_destroy']
+            lib['sim_poke_bus']
+            lib['sim_peek_bus']
+            lib['sim_exec']
+            lib['sim_query']
+            lib['sim_blob']
+            true
+          rescue Fiddle::DLError
+            false
           end
         end
 
-        def sim_backend_available?(lib_path)
-          return false unless File.exist?(lib_path)
 
-          lib = Fiddle.dlopen(lib_path)
-          lib['sim_create']
-          lib['sim_destroy']
-          lib['sim_poke_bus']
-          lib['sim_peek_bus']
-          lib['sim_exec']
-          lib['sim_query']
-          lib['sim_blob']
-          true
-        rescue Fiddle::DLError
-          false
-        end
-      end
+      INTERPRETER_EXT_DIR = File.expand_path('netlist_interpreter/lib', __dir__)
+      INTERPRETER_LIB_NAME = native_lib_name('netlist_interpreter')
+      INTERPRETER_LIB_PATH = File.join(INTERPRETER_EXT_DIR, INTERPRETER_LIB_NAME)
+      INTERPRETER_AVAILABLE = sim_backend_available?(INTERPRETER_LIB_PATH)
 
-      unless const_defined?(:NETLIST_INTERPRETER_AVAILABLE)
-        NETLIST_INTERPRETER_EXT_DIR = File.expand_path('netlist_interpreter/lib', __dir__)
-        NETLIST_INTERPRETER_LIB_NAME = native_lib_name('netlist_interpreter')
-        NETLIST_INTERPRETER_LIB_PATH = File.join(NETLIST_INTERPRETER_EXT_DIR, NETLIST_INTERPRETER_LIB_NAME)
-        NETLIST_INTERPRETER_AVAILABLE = sim_backend_available?(NETLIST_INTERPRETER_LIB_PATH)
-      end
+      JIT_EXT_DIR = File.expand_path('netlist_jit/lib', __dir__)
+      JIT_LIB_NAME = native_lib_name('netlist_jit')
+      JIT_LIB_PATH = File.join(JIT_EXT_DIR, JIT_LIB_NAME)
+      JIT_AVAILABLE = sim_backend_available?(JIT_LIB_PATH)
 
-      unless const_defined?(:NETLIST_JIT_AVAILABLE)
-        NETLIST_JIT_EXT_DIR = File.expand_path('netlist_jit/lib', __dir__)
-        NETLIST_JIT_LIB_NAME = native_lib_name('netlist_jit')
-        NETLIST_JIT_LIB_PATH = File.join(NETLIST_JIT_EXT_DIR, NETLIST_JIT_LIB_NAME)
-        NETLIST_JIT_AVAILABLE = sim_backend_available?(NETLIST_JIT_LIB_PATH)
-      end
-
-      unless const_defined?(:NETLIST_COMPILER_AVAILABLE)
-        NETLIST_COMPILER_EXT_DIR = File.expand_path('netlist_compiler/lib', __dir__)
-        NETLIST_COMPILER_LIB_NAME = native_lib_name('netlist_compiler')
-        NETLIST_COMPILER_LIB_PATH = File.join(NETLIST_COMPILER_EXT_DIR, NETLIST_COMPILER_LIB_NAME)
-        NETLIST_COMPILER_AVAILABLE = sim_backend_available?(NETLIST_COMPILER_LIB_PATH)
-      end
+      COMPILER_EXT_DIR = File.expand_path('netlist_compiler/lib', __dir__)
+      COMPILER_LIB_NAME = native_lib_name('netlist_compiler')
+      COMPILER_LIB_PATH = File.join(COMPILER_EXT_DIR, COMPILER_LIB_NAME)
+      COMPILER_AVAILABLE = sim_backend_available?(COMPILER_LIB_PATH)
 
       # Common Fiddle wrapper shared by netlist native backends.
-      class NetlistNativeBackend
+      class NativeBackend
         SIM_EXEC_EVALUATE = 0
         SIM_EXEC_TICK = 1
         SIM_EXEC_RUN_TICKS = 2
@@ -316,21 +312,21 @@ module RHDL
         end
       end
 
-      class NetlistInterpreter < NetlistNativeBackend
+      class Interpreter < NativeBackend
         def initialize(json, lanes = 64)
-          super(NETLIST_INTERPRETER_LIB_PATH, json, lanes)
+          super(INTERPRETER_LIB_PATH, json, lanes)
         end
       end
 
-      class NetlistJit < NetlistNativeBackend
+      class Jit < NativeBackend
         def initialize(json, lanes = 64)
-          super(NETLIST_JIT_LIB_PATH, json, lanes)
+          super(JIT_LIB_PATH, json, lanes)
         end
       end
 
-      class NetlistCompiler < NetlistNativeBackend
+      class Compiler < NativeBackend
         def initialize(json, simd_mode = 'auto')
-          super(NETLIST_COMPILER_LIB_PATH, json, simd_mode)
+          super(COMPILER_LIB_PATH, json, simd_mode)
         end
 
         def compile
@@ -352,7 +348,7 @@ module RHDL
       end
 
       # Pure Ruby netlist simulator implementation.
-      class RubyNetlistSimulator
+      class RubySimulator
         attr_reader :ir, :lanes
 
         def initialize(ir, lanes: 64)
@@ -523,27 +519,27 @@ module RHDL
       end
 
       # Unified wrapper for native netlist backends (interpreter, JIT, compiler).
-      class NetlistSimulator
+      class Simulator
         attr_reader :ir, :lanes
 
         BACKEND_CONFIGS = {
           interpreter: {
-            available: NETLIST_INTERPRETER_AVAILABLE,
-            class_name: 'NetlistInterpreter',
+            available: INTERPRETER_AVAILABLE,
+            class_name: 'Interpreter',
             type: :interpret,
-            lib_path: NETLIST_INTERPRETER_LIB_PATH
+            lib_path: INTERPRETER_LIB_PATH
           },
           jit: {
-            available: NETLIST_JIT_AVAILABLE,
-            class_name: 'NetlistJit',
+            available: JIT_AVAILABLE,
+            class_name: 'Jit',
             type: :jit,
-            lib_path: NETLIST_JIT_LIB_PATH
+            lib_path: JIT_LIB_PATH
           },
           compiler: {
-            available: NETLIST_COMPILER_AVAILABLE,
-            class_name: 'NetlistCompiler',
+            available: COMPILER_AVAILABLE,
+            class_name: 'Compiler',
             type: :compile,
-            lib_path: NETLIST_COMPILER_LIB_PATH
+            lib_path: COMPILER_LIB_PATH
           }
         }.freeze
 
@@ -697,7 +693,7 @@ module RHDL
         def create_native_sim(backend)
           config = BACKEND_CONFIGS.fetch(backend)
           json = @ir.is_a?(String) ? @ir : @ir.to_json
-          klass = RHDL::Codegen::Netlist.const_get(config[:class_name])
+          klass = RHDL::Sim::Native::Netlist.const_get(config[:class_name])
 
           @sim = case backend
                  when :compiler
@@ -725,11 +721,7 @@ module RHDL
           message
         end
       end
-
-      # Backward compatibility aliases retained for native-vs-Ruby test helpers.
-      SimCPU = RubyNetlistSimulator
-      SimCPUNative = NetlistInterpreter if const_defined?(:NetlistInterpreter)
-      NATIVE_SIM_AVAILABLE = NETLIST_INTERPRETER_AVAILABLE
     end
   end
+end
 end
