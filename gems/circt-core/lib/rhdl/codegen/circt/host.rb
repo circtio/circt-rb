@@ -11,8 +11,9 @@ module RHDL
       # Use a subprocess for the host API so a distinct LLVM used by a native
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
-        SOURCE = File.expand_path('host.cpp', __dir__)
-        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, __dir__) }].freeze
+        RUBY_DIR = __dir__.freeze
+        SOURCE = File.expand_path('native/host.cpp', __dir__)
+        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, File.join(__dir__, 'native')) }].freeze
         DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
         PASS_LIBRARIES = %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms].freeze

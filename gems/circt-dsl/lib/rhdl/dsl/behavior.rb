@@ -45,7 +45,7 @@
 require 'rhdl/support/concern'
 require 'set'
 
-require_relative 'signed'
+require 'rhdl/dsl/signed'
 
 module RHDL
   module DSL

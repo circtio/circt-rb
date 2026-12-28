@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
-require_relative '../../codegen/circt/verifier'
+require 'rhdl/codegen/circt/verifier'
 
 module RHDL
   module Sim
@@ -17,7 +17,7 @@ module RHDL
         end
 
         def build(unit, target:, cache: nil, debug: false)
-          require_relative '../../codegen/circt/tooling'
+          require 'rhdl/codegen/circt/tooling'
           ports = unit.interface
           unless [unit.top_name, *ports.map(&:name)].all? { |name| name.match?(IDENTIFIER) }
             raise Unsupported, "#{@backend} requires portable RTL identifiers"
@@ -48,10 +48,10 @@ module RHDL
 
         def open(model)
           runtime = if @backend == :verilator
-                      require_relative 'verilog/verilator/runtime'
+                      require 'rhdl/sim/native/verilog/verilator/runtime'
                       Verilog::Verilator::Runtime
                     else
-                      require_relative 'mlir/arcilator/runtime'
+                      require 'rhdl/sim/native/mlir/arcilator/runtime'
                       MLIR::Arcilator::Runtime
                     end
           widths = model.manifest.fetch('ports').to_h { |p| [p.fetch('name'), p.fetch('width')] }
@@ -176,7 +176,7 @@ module RHDL
         def async_domain(unit)
           return unless unit.hierarchy.values.any? { |mod| mod.operations.any? { |op| op.attributes.key?('isAsync') } }
 
-          require_relative '../../codegen/circt/typed_view'
+          require 'rhdl/codegen/circt/typed_view'
           model = Codegen::CIRCT::TypedView.lower(unit)
           domains = model.processes.map { |p| [p.clock, p.reset, p.reset_active_low, p.reset_kind] }.uniq
           clock, reset, low, kind = domains.first

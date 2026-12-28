@@ -1,7 +1,7 @@
 # HDL Combinational Logic Components
 # Barrel Shifter - 8-bit fixed width
 
-require_relative '../../dsl/behavior'
+require 'rhdl/dsl/behavior'
 
 module RHDL
   module HDL

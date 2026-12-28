@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
-require 'open3'
 require_relative 'model'
-require_relative 'native/ir/plan'
 
 module RHDL
   module Sim
@@ -55,84 +53,8 @@ module RHDL
         model
       end
 
-      class Rust
-        CAPABILITIES = %i[signals trace internal_probes].freeze
-
-        def initialize(backend)
-          @backend = backend
-          @digest_lock = Mutex.new
-        end
-
-        # A large raised design can contain repeated decode expressions.
-        # Preserve the source in the manifest and optimize a private copy.
-        COMPACT = %w[--canonicalize --cse --canonicalize --cse].freeze
-
-        def self.optimize(mlir)
-          tool = RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
-          text, err, status = Open3.capture3(tool, '--mlir-disable-threading', '--mlir-print-debuginfo',
-                                              *COMPACT, stdin_data: mlir)
-          raise ArgumentError, "Rust lowering circt-opt failed\n#{err}" unless status.success? && !text.empty?
-
-          text
-        end
-
-        def build(design, target:, cache: nil, optimize: false, debug: false)
-          tools = { plan: Native::IR::Plan::VERSION, lowering: lowering_digest }
-          options = optimize ? { optimize: true, passes: COMPACT } : {}
-          Model.build(design, backend: @backend, file: 'model.rhdp', target: target, tools: tools, cache: cache,
-                      capabilities: CAPABILITIES, debug: debug, **options) do |path, _, id|
-            input = if optimize
-                      text = self.class.optimize(design.runtime_mlir)
-                      RHDL::Codegen::CIRCT::Design.from_mlir(text, top: design.top_name)
-                    else
-                      design
-                    end
-            plan = Native::IR::Plan.compile(input, backend: @backend, target: target, model_id: id)
-            File.binwrite(path, plan.bytes)
-          end
-        end
-
-        def lowering_digest
-          files = %w[native/ir/plan_encoder.rb native/ir/plan.rb ../codegen/circt/typed_view.rb
-                     ../codegen/circt/typed_memory.rb ../codegen/circt/flat_names.rb
-                     ../codegen/circt/ir.rb ../codegen/circt/host.rb]
-          sources = files.map { |file| File.expand_path(file, __dir__) } + Codegen::CIRCT::Host::SOURCES
-          # Reuse only the previous digest in this process. Recheck identity
-          # on every build, including edits and atomic file replacement.
-          @digest_lock.synchronize do
-            identity = sources.map do |file|
-              stat = File.stat(file)
-              [file, stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime]
-            end
-            return @digest if identity == @digest_sources
-
-            digest = Digest::SHA256.hexdigest(sources.map { |file| Digest::SHA256.file(file).digest }.join)
-            @digest_sources = identity
-            @digest = digest.freeze
-          end
-        end
-
-        def open(model)
-          raise Unsupported, 'A WebAssembly model needs a WASM runtime' unless model.manifest['target'] == RUBY_PLATFORM
-
-          require_relative 'native/ir/simulator'
-          plan = Native::IR::Plan.load(File.binread(model.path), model_id: model.model_id)
-          Native::IR::Simulator.new(plan, backend: @backend)
-        end
-      end
-
       def self.default
-        @default ||= new.tap do |registry|
-          %i[interpreter jit compiler].each do |name|
-            targets = [RUBY_PLATFORM]
-            targets << 'wasm32-unknown-unknown' unless name == :jit
-            registry.register(name, Rust.new(name), targets: targets, capabilities: Rust::CAPABILITIES)
-          end
-          require_relative 'native/rtl_builder'
-          %i[arcilator verilator].each do |name|
-            registry.register(name, Native::RTLBuilder.new(name), capabilities: %i[signals])
-          end
-        end
+        @default ||= new
       end
     end
 

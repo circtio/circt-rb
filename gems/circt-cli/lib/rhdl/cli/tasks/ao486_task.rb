@@ -165,7 +165,7 @@ module RHDL
         end
 
         def rspec_command(paths)
-          bin_rspec = File.expand_path('../../../../bin/rspec', __dir__)
+          bin_rspec = File.join(Config.project_root, 'bin/rspec')
           if File.executable?(bin_rspec)
             [bin_rspec, *paths, '--format', 'progress']
           else
@@ -180,14 +180,14 @@ module RHDL
         def headless_runner_class
           return options[:headless_runner_class] if options[:headless_runner_class]
 
-          require_relative '../../../../examples/ao486/utilities/runners/headless_runner'
+          require File.join(Config.examples_dir, 'ao486/utilities/runners/headless_runner')
           RHDL::Examples::AO486::HeadlessRunner
         end
 
         def importer_class
           return options[:importer_class] if options[:importer_class]
 
-          require_relative '../../../../examples/ao486/utilities/import/cpu_importer'
+          require File.join(Config.examples_dir, 'ao486/utilities/import/cpu_importer')
           RHDL::Examples::AO486::Import::CpuImporter
         end
 

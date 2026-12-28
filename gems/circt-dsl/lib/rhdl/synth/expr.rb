@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../dsl/signed'
+require 'rhdl/dsl/signed'
 
 module RHDL
   module Synth

@@ -23,7 +23,7 @@ module RHDL
 
         # Export all components
         def export_all
-          require 'rhdl'
+          require 'circt/cli'
 
           validate_batch!
           out_dir = options[:out] || Config.verilog_dir
@@ -95,7 +95,7 @@ module RHDL
           raise ArgumentError, "Language (--lang) required" unless lang
           raise ArgumentError, "Output directory (--out) required" unless out_dir
 
-          require 'rhdl'
+          require 'circt/cli'
 
           component_class = component_ref.split("::").inject(Object) { |mod, name| mod.const_get(name) }
           ensure_dir(out_dir)

@@ -1,10 +1,6 @@
-# Native IR simulation backends
-require_relative "sim/native/ir/simulator"
+# frozen_string_literal: true
 
-# Verilog simulation backend utilities
-require_relative "codegen/verilog/sim/verilog_simulator"
 require_relative "codegen/source/source"
-require_relative "codegen/schematic/schematic"
 
 # CIRCT codegen (HW/Comb/Seq MLIR + compatibility aliases)
 require_relative "codegen/circt/ir"
@@ -12,19 +8,11 @@ require_relative "codegen/circt/mlir"
 require_relative "codegen/circt/import_result"
 require_relative "codegen/circt/import_cleanup"
 require_relative "codegen/circt/flatten"
-require_relative "codegen/circt/raise"
 require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/tooling"
 require_relative "codegen/circt/firrtl"
 require_relative "codegen/circt/design"
 require_relative "codegen/circt/compiler"
-
-# Netlist codegen (gate-level synthesis)
-require_relative "codegen/netlist/ir"
-require_relative "codegen/netlist/primitives"
-require_relative "codegen/netlist/toposort"
-require_relative "codegen/netlist/lower"
-require_relative "sim/native/netlist/simulator"
 
 require 'fileutils'
 require 'tmpdir'

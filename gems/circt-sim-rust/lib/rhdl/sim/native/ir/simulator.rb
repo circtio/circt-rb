@@ -1305,7 +1305,7 @@ module RHDL
             unless is_design || input.is_a?(String)
               raise ArgumentError, 'MLIR input must be provided as text, bytecode or a CIRCT design'
             end
-            require_relative '../../../codegen/circt/design'
+            require 'rhdl/codegen/circt/design'
             design = is_design ? input : RHDL::Codegen::CIRCT::Design.from_mlir(input)
             plan = Plan.compile(design, backend: backend)
             { bytes: plan.bytes, source: design.runtime_mlir, effective_format: :mlir }
@@ -1476,7 +1476,7 @@ module RHDL
 
         # Boards can share the compiled program without sharing live state.
         def compiled_model(design, backend:, cache: nil, target: RUBY_PLATFORM, optimize: false)
-          require_relative '../../session'
+          require 'rhdl/sim/session'
           name = Simulator.normalize_backend_name(backend)
           if name == :auto
             name = %i[compiler jit interpreter].find { |item| Simulator::BACKEND_CONFIGS[item][:available] }
@@ -1518,7 +1518,7 @@ module RHDL
             raise ArgumentError, 'CIRCT runtime JSON must include circt_json_version and non-empty modules' if Simulator.malformed_circt_runtime_payload?(payload)
           end
 
-          require_relative '../../../codegen' unless defined?(RHDL::Codegen::CIRCT::Design)
+          require 'rhdl/codegen' unless defined?(RHDL::Codegen::CIRCT::Design)
           nodes = RHDL::Codegen::CIRCT::Design.runtime_module(ir_obj)
           io = StringIO.new
           RHDL::Codegen::CIRCT::RuntimeJSON.dump_to_io(nodes, io, compact_exprs: true)

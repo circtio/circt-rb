@@ -4,7 +4,7 @@
 # for the verified, typed implementation used by public import and raising.
 require 'set'
 require 'timeout'
-require_relative 'import_result'
+require 'rhdl/codegen/circt/import_result'
 
 module RHDL
   module Codegen

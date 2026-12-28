@@ -114,7 +114,7 @@ module RHDL
         end
 
         def mixed(path, top:, out_dir: nil, tool_args: [], wired_or: [])
-          require_relative 'mixed_sources'
+          require 'rhdl/codegen/circt/mixed_sources'
           return Dir.mktmpdir('rhdl-mixed') { |dir| mixed(path, top: top, out_dir: dir, tool_args: tool_args, wired_or: wired_or) } unless out_dir
 
           manifest = MixedStaging::SUPPORTED_MIXED_MANIFEST_EXTENSIONS.include?(File.extname(path).downcase)

@@ -18,7 +18,7 @@
 #   1110 = INC (increment A)
 #   1111 = DEC (decrement A)
 
-require_relative '../../dsl/behavior'
+require 'rhdl/dsl/behavior'
 
 module RHDL
   module HDL

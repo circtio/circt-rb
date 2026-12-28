@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'rhdl/workspace'
 require 'set'
 
 module RHDL
@@ -35,7 +36,7 @@ module RHDL
         end
 
         class ModuleEmitter
-          PROJECT_ROOT = File.expand_path('../../../..', __dir__).freeze
+          PROJECT_ROOT = RHDL::Workspace.root.freeze
 
           def initialize(mod, module_lookup: {}, sources: nil, source_root: nil)
             @mod = mod

@@ -4,7 +4,7 @@
 # Synchronous RAM with single port
 # Synthesizable via Memory DSL
 
-require_relative '../../dsl/memory'
+require 'rhdl/dsl/memory'
 
 module RHDL
   module HDL

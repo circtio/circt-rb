@@ -4,9 +4,9 @@
 # First-In First-Out queue with read/write operations
 # Synthesizable via Memory + Sequential DSL
 
-require_relative '../../dsl/memory'
-require_relative '../../dsl/behavior'
-require_relative '../../dsl/sequential'
+require 'rhdl/dsl/memory'
+require 'rhdl/dsl/behavior'
+require 'rhdl/dsl/sequential'
 
 module RHDL
   module HDL

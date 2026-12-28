@@ -6,7 +6,7 @@ module RHDL
       # Only compatibility diagnostics and pre-HW arrow signatures load the
       # old assembly reader. Native compilation, ordinary import and raising
       # all walk the same verified operations.
-      autoload :Import, File.expand_path('import', __dir__)
+      autoload :Import, 'rhdl/codegen/circt/import'
 
       Diagnostic = Struct.new(:severity, :message, :line, :column, :op, keyword_init: true)
 

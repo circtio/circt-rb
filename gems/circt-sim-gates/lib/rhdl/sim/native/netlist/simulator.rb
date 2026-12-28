@@ -5,7 +5,7 @@ require 'fiddle'
 require 'fiddle/import'
 require 'rbconfig'
 require 'timeout'
-require_relative '../../../codegen/netlist/primitives'
+require 'rhdl/codegen/netlist/primitives'
 
 module RHDL
   module Sim

@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 require_relative '../task'
-require_relative '../../codegen/circt/mixed_sources'
-require_relative '../../codegen/atomic_file'
+require 'rhdl/codegen/circt/mixed_sources'
+require 'rhdl/codegen/atomic_file'
 require 'digest'
 require 'fileutils'
 require 'json'
@@ -26,7 +26,7 @@ module RHDL
         end
 
         def run
-          require 'rhdl'
+          require 'circt/cli'
 
           mode = options[:mode]&.to_sym
           case mode

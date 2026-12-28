@@ -59,8 +59,8 @@ module RHDL
       # Lower a verified CIRCT design or an array of wired component instances.
       # Design ports use the bound top symbol as their instance prefix.
       def gate_level(components, backend: :interpreter, lanes: 64, name: 'design')
-        require_relative 'codegen/netlist/lower'
-        require_relative 'sim/native/netlist/simulator'
+        require 'rhdl/codegen/netlist/lower'
+        require 'rhdl/sim/native/netlist/simulator'
 
         backend = normalize_gate_backend(backend)
         ir = RHDL::Codegen::Netlist::Lower.from_components(components, name: name)

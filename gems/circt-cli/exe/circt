@@ -2,8 +2,7 @@
 # frozen_string_literal: true
 
 require "optparse"
-require "rhdl"
-require "rhdl/cli"
+require "circt/cli"
 
 # =============================================================================
 # Command Handlers using CLI Tasks
@@ -599,12 +598,12 @@ def handle_examples_apple2(args)
 end
 
 def handle_examples_riscv(args)
-  script = File.expand_path('../examples/riscv/bin/riscv', __dir__)
+  script = File.join(RHDL::CLI::Config.examples_dir, 'riscv/bin/riscv')
   exec(script, *args)
 end
 
 def handle_examples_gameboy(args)
-  script = File.expand_path('../examples/gameboy/bin/gameboy', __dir__)
+  script = File.join(RHDL::CLI::Config.examples_dir, 'gameboy/bin/gameboy')
   exec(script, *args)
 end
 
@@ -636,12 +635,12 @@ def handle_examples(args)
 end
 
 def handle_examples_ao486(args)
-  script = File.expand_path('../examples/ao486/bin/ao486', __dir__)
+  script = File.join(RHDL::CLI::Config.examples_dir, 'ao486/bin/ao486')
   exec(script, *args)
 end
 
 def handle_examples_sparc64(args)
-  script = File.expand_path('../examples/sparc64/bin/sparc64', __dir__)
+  script = File.join(RHDL::CLI::Config.examples_dir, 'sparc64/bin/sparc64')
   exec(script, *args)
 end
 

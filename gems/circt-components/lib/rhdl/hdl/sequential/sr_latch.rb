@@ -2,7 +2,7 @@
 # Level-sensitive SR Latch (not edge-triggered)
 # Synthesizable via Behavior DSL
 
-require_relative '../../dsl/behavior'
+require 'rhdl/dsl/behavior'
 
 module RHDL
   module HDL

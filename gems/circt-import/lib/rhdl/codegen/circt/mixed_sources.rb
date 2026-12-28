@@ -6,7 +6,7 @@ require 'json'
 require 'yaml'
 require 'pathname'
 require 'set'
-require_relative 'tooling'
+require 'rhdl/codegen/circt/tooling'
 
 module RHDL
   module Codegen

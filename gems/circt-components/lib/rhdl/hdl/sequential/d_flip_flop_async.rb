@@ -3,8 +3,8 @@
 # Synthesizable via Sequential DSL
 # Note: Currently generates synchronous reset in Verilog; async reset support requires DSL extension
 
-require_relative '../../dsl/behavior'
-require_relative '../../dsl/sequential'
+require 'rhdl/dsl/behavior'
+require 'rhdl/dsl/sequential'
 
 module RHDL
   module HDL

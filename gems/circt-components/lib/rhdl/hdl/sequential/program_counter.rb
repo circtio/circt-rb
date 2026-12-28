@@ -2,8 +2,8 @@
 # 16-bit Program Counter for CPU
 # Synthesizable via Sequential DSL
 
-require_relative '../../dsl/behavior'
-require_relative '../../dsl/sequential'
+require 'rhdl/dsl/behavior'
+require 'rhdl/dsl/sequential'
 
 module RHDL
   module HDL

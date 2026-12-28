@@ -4,7 +4,7 @@
 # True Dual-Port RAM with two independent read/write ports
 # Synthesizable via Memory
 
-require_relative '../../dsl/memory'
+require 'rhdl/dsl/memory'
 
 module RHDL
   module HDL

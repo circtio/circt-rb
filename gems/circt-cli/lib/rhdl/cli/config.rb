@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'rhdl/workspace'
+
 module RHDL
   module CLI
     # Shared configuration for CLI tasks
@@ -7,7 +9,7 @@ module RHDL
     module Config
       # Base directories (relative to project root)
       def self.project_root
-        @project_root ||= File.expand_path('../../..', __dir__)
+        @project_root ||= RHDL::Workspace.root
       end
 
       def self.diagrams_dir
