@@ -6,9 +6,10 @@ backend plugins and a reference simulator.
 ## Install from RubyGems
 
 Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.1.0.pre.1)
-installs all 17 SDK gems at `0.1.0.pre.1`. Its `fiddle` dependency can
-require a C compiler, Make and libffi development headers
-(`build-essential libffi-dev` on Debian or Ubuntu).
+installs all 17 SDK gems at `0.1.0.pre.1`. Building `fiddle` requires a C
+compiler, Make and the development headers for Ruby and libffi. For the
+system Ruby on Debian or Ubuntu, install `build-essential`, `ruby-dev`
+and `libffi-dev`.
 
 ```sh
 gem install circt --pre
