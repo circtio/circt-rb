@@ -14,7 +14,18 @@ module RHDL
 
             base = FIRRTL.sanitize(port.aggregate)
             field = port.member
-            field.is_a?(Integer) ? "#{base}[#{field}]" : "#{base}.#{FIRRTL.sanitize(field)}"
+            field.is_a?(Integer) ? "#{base}[#{field}]" : "#{base}.#{bundle_field(field)}"
+          end
+
+          def bundle_field(field)
+            raw = field.to_s
+            unless raw.match?(/\A[a-zA-Z0-9_$]+\z/)
+              raise ArgumentError, "Invalid FIRRTL bundle field #{raw.inspect}"
+            end
+
+            # Scalarization joins the original names with an underscore.
+            # Prefixing a field here would silently rename the public pin.
+            raw == 'flip' || raw.match?(/\A[0-9$]/) ? "`#{raw}`" : raw
           end
 
           def declare_ports
@@ -50,7 +61,7 @@ module RHDL
 
             fields = ports.map do |port|
               flip = 'flip ' if port.direction != first.direction
-              "#{flip}#{FIRRTL.sanitize(port.member)}: UInt<#{port.width}>"
+              "#{flip}#{bundle_field(port.member)}: UInt<#{port.width}>"
             end
             "{ #{fields.join(', ')} }"
           end
