@@ -135,7 +135,7 @@ module RHDL
         end
 
         def addr_width
-          Math.log2(depth).ceil
+          [(depth - 1).bit_length, 1].max
         end
       end
 
@@ -663,11 +663,15 @@ module RHDL
 
         # Memory read for simulation
         def mem_read(memory, addr)
+          return 0 unless addr.between?(0, self.class._memories.fetch(memory).depth - 1)
+
           @_memory_arrays[memory][addr] || 0
         end
 
         # Memory write for simulation
         def mem_write(memory, addr, data, width)
+          return unless addr.between?(0, self.class._memories.fetch(memory).depth - 1)
+
           mask = (1 << width) - 1
           @_memory_arrays[memory][addr] = data & mask
         end

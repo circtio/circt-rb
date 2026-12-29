@@ -6,10 +6,11 @@ require_relative '../config'
 module RHDL
   module CLI
     module Tasks
-      # Task for exporting HDL components to Verilog
+      # Task for exporting HDL components to Verilog or FIRRTL
       class ExportTask < Task
         CIRCT_TOOLING_BACKEND = 'circt_tooling'
         VALID_BACKENDS = [CIRCT_TOOLING_BACKEND].freeze
+        EXTENSIONS = { 'verilog' => 'v', 'firrtl' => 'fir' }.freeze
 
         def run
           if options[:clean]
@@ -32,7 +33,7 @@ module RHDL
           end
 
           validate_batch!
-          out_dir = options[:out] || Config.verilog_dir
+          out_dir = options[:out] || default_dir(language)
           ensure_dir(out_dir)
           exported_count = 0
           failures = []
@@ -52,8 +53,7 @@ module RHDL
               relative_path = info[:relative_path]
 
               begin
-                verilog_file = File.join(out_dir, "#{relative_path}.v")
-                write_component_verilog(component, verilog_file)
+                write_component(component, File.join(out_dir, relative_path))
                 puts_ok(component.name)
                 exported_count += 1
               rescue StandardError, LoadError => e
@@ -71,8 +71,7 @@ module RHDL
               begin
                 component = Object.const_get(class_name)
 
-                verilog_file = File.join(out_dir, "#{relative_path}.v")
-                write_component_verilog(component, verilog_file)
+                write_component(component, File.join(out_dir, relative_path))
                 puts_ok(class_name)
                 exported_count += 1
               rescue StandardError, LoadError => e
@@ -84,7 +83,7 @@ module RHDL
 
           puts "\nExported #{exported_count} components to: #{out_dir}"
           unless failures.empty?
-            raise "Verilog export failed for #{failures.size} component(s)\n#{failures.join("\n")}"
+            raise "#{language_name} export failed for #{failures.size} component(s)\n#{failures.join("\n")}"
           end
           raise "No components selected for export" if exported_count.zero?
         end
@@ -101,66 +100,90 @@ module RHDL
 
           require 'circt/cli'
 
+          validate_language!
           component = Config.resolve_component(component_ref)
-          ensure_dir(out_dir)
-
-          unless lang == "verilog"
-            raise ArgumentError, "Unknown language: #{lang}. Only 'verilog' is supported."
-          end
-
           top_name = options[:top] || File.basename(component_ref).split('::').last.underscore
-          output_path = File.join(out_dir, "#{top_name}.v")
-          write_component_verilog(component, output_path, top_name: options[:top])
+          write_component(component, File.join(out_dir, top_name), top_name: options[:top])
 
           puts "Wrote #{lang} to #{out_dir}"
         end
 
-        # Clean all generated HDL files
+        # Limit cleanup to the generated extension in each default tree.
         def clean
-          Dir.glob(File.join(Config.verilog_dir, '**', '*.v')).each { |f| FileUtils.rm_f(f) }
-          Dir.glob(File.join(Config.verilog_dir, '**', '*')).sort.reverse.each do |d|
-            FileUtils.rmdir(d) if File.directory?(d) && Dir.empty?(d)
+          validate_language!
+          EXTENSIONS.each do |lang, extension|
+            next if options[:lang] && lang != language
+
+            root = File.expand_path(default_dir(lang))
+            next if File.symlink?(root)
+
+            Dir.glob("**/*.#{extension}", base: root).each do |relative|
+              file = File.join(root, relative)
+              next unless File.file?(file) && !File.symlink?(file)
+
+              FileUtils.rm_f(file)
+              dir = File.dirname(file)
+              while dir != root && Dir.empty?(dir)
+                Dir.rmdir(dir)
+                dir = File.dirname(dir)
+              end
+            end
+            puts "Cleaned: #{root}"
           end
-          puts "Cleaned: #{Config.verilog_dir}"
         end
 
         private
 
+        def language
+          options[:lang] || 'verilog'
+        end
+
+        def language_name
+          language == 'firrtl' ? 'FIRRTL' : 'Verilog'
+        end
+
+        def default_dir(lang)
+          lang == 'firrtl' ? Config.firrtl_dir : Config.verilog_dir
+        end
+
+        def validate_language!
+          unless EXTENSIONS.key?(language)
+            raise ArgumentError, "Unknown language: #{language}. Expected 'verilog' or 'firrtl'."
+          end
+          return unless language == 'firrtl'
+
+          if options[:tool] || export_tool_args.any?
+            raise ArgumentError, '--tool and --tool-arg are only available for Verilog export.'
+          end
+          raise ArgumentError, '--top requires a single component.' if options[:all] && options[:top]
+        end
+
         # Fail once for a missing compiler or exporter. Per-module errors
         # still include every affected component in the batch summary.
         def validate_batch!
-          lang = options[:lang]
-          if lang && lang != 'verilog'
-            raise ArgumentError, "Unknown language: #{lang}. Only 'verilog' is supported."
-          end
-
+          validate_language!
           begin
-            RHDL::Codegen::CIRCT::Tooling.validate_verilog_export_tool!(export_tool)
+            RHDL::Codegen::CIRCT::Tooling.validate_verilog_export_tool!(export_tool) if language == 'verilog'
             RHDL::Codegen::CIRCT::Verifier.require_tool!(export_tool)
             RHDL::Codegen::CIRCT::Verifier.require_tool!('circt-opt')
           rescue ArgumentError, RuntimeError => e
-            raise "Verilog export failed. Exported 0 components. #{e.message}"
+            raise "#{language_name} export failed. Exported 0 components. #{e.message}"
           end
         end
 
-        def write_component_verilog(component_class, path, top_name: nil)
-          verilog = generate_component_verilog(component_class, top_name: top_name)
-          ensure_dir(File.dirname(path))
-          File.write(path, verilog)
-        end
-
-        def generate_component_verilog(component_class, top_name: nil)
+        def write_component(component, path, top_name: nil)
           unless export_backend == CIRCT_TOOLING_BACKEND
             raise ArgumentError,
                   "Unknown export backend: #{export_backend.inspect}. Expected one of: #{VALID_BACKENDS.join(', ')}"
           end
 
-          RHDL::Codegen.verilog_via_circt(
-            component_class,
-            top_name: top_name,
-            tool: export_tool,
-            extra_args: export_tool_args
-          )
+          text = if language == 'firrtl'
+                   ::CIRCT.compile(component, frontend: :ruby, top: top_name, fresh: true).firrtl
+                 else
+                   RHDL::Codegen.verilog_via_circt(component, top_name: top_name, tool: export_tool, extra_args: export_tool_args)
+                 end
+          ensure_dir(File.dirname(path))
+          File.binwrite("#{path}.#{EXTENSIONS.fetch(language)}", text)
         end
 
         def export_backend

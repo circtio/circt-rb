@@ -19,6 +19,10 @@ module RHDL
           'comb.shru' => :>>, 'comb.shrs' => :'>>>'
         }.freeze
         PREDICATES = %i[== != slt sle sgt sge < <= > >= == !=].freeze
+        CLOCK_LEVELS = {
+          '#seq<clock_constant low> : !seq.clock' => 0,
+          '#seq<clock_constant high> : !seq.clock' => 1
+        }.freeze
         REGISTERS = FlatNames::REGISTERS
         class Unsupported < ArgumentError
           attr_reader :operation
@@ -343,6 +347,11 @@ module RHDL
             drive(wire.name, args.first)
             wire
           when 'seq.to_clock', 'seq.from_clock' then args.first
+          when 'seq.const_clock'
+            # firtool folds seq.to_clock of a constant. The resulting clock
+            # is idle at either level, but seq.from_clock can observe its bit.
+            level = CLOCK_LEVELS.fetch(attrs['value']) { unsupported(op, 'unknown constant clock level') }
+            literal(level, 1)
           when 'seq.clock_inv'
             inverted = IR::UnaryOp.new(op: :'~', operand: args.first, width: 1)
             name = materialize(inverted, "inverted_clock_#{result.id}")

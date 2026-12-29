@@ -13,7 +13,10 @@ module RHDL
       module Host
         RUBY_DIR = __dir__.freeze
         SOURCE = File.expand_path('native/host.cpp', __dir__)
-        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h initializers.h lower_processes.h resolve_signals.h].map { |file| File.expand_path(file, File.join(__dir__, 'native')) }].freeze
+        SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h firrtl_attributes.h firrtl_rom.h
+                              initializers.h lower_processes.h resolve_signals.h].map do |file|
+          File.expand_path(file, File.join(__dir__, 'native'))
+        end].freeze
         DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
         PASS_LIBRARIES = %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms].freeze
@@ -90,6 +93,10 @@ module RHDL
 
         def attach_presets(llhd)
           run('attach-presets', llhd)
+        end
+
+        def firrtl_attributes(mlir)
+          run('firrtl-attributes', mlir).force_encoding(Encoding::UTF_8)
         end
 
         def lower_processes(text)

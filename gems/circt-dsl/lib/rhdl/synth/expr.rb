@@ -9,7 +9,10 @@ module RHDL
       include RHDL::DSL::Signed
 
       def signed_binary(op, other, result_bits)
-        BinaryOp.new(op, self, wrap(other), result_bits)
+        # Match Signed.evaluate before the ordinary literal wrapper can
+        # discard the sign bit of a negative Ruby integer.
+        operand = other.is_a?(Integer) ? Literal.new(other, width) : wrap(other)
+        BinaryOp.new(op, self, operand, result_bits)
       end
       private :signed_binary
 

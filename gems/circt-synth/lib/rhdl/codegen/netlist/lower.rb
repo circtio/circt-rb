@@ -195,25 +195,54 @@ module RHDL
           end
         end
 
-        # An enable mux feeding a reset-priority set/hold mux describes an
-        # SR latch. Lower feedback as storage, never a combinational loop.
+        # Lower reset-priority feedback as storage, never a combinational loop.
         def infer_latch(name, expr, targets)
           return false unless targets.one? && expr.is_a?(Ops::Mux)
 
           hold = ->(node) { node.is_a?(Ops::Signal) && node.name.to_s == name }
-          reset = expr.when_true
-          return false unless hold.call(expr.when_false) && reset.is_a?(Ops::Mux)
-          return false unless reset.when_true.is_a?(Ops::Literal) && reset.when_true.value.zero?
+          return false unless hold.call(expr.when_false)
 
-          set = reset.when_false
-          return false unless set.is_a?(Ops::Mux) && hold.call(set.when_false)
-          return false unless set.when_true.is_a?(Ops::Literal) && set.when_true.value == 1
+          set, reset = latch_controls(expr.when_true, hold)
+          return false unless set && reset
 
           complement = @latch_complements[name]
           qn = complement ? signal(complement.target).first : @ir.new_net
-          @ir.add_sr_latch(s: expression(set.condition).first, r: expression(reset.condition).first,
+          @ir.add_sr_latch(s: expression(set).first, r: expression(reset).first,
                            en: expression(expr.condition).first, q: targets.first, qn: qn)
           true
+        end
+
+        def latch_controls(value, hold)
+          case value
+          when Ops::Mux
+            return unless value.when_true.is_a?(Ops::Literal) && value.when_true.value.zero?
+
+            set = value.when_false
+            return unless set.is_a?(Ops::Mux) && hold.call(set.when_false)
+            return unless set.when_true.is_a?(Ops::Literal) && set.when_true.value == 1
+
+            [set.condition, value.condition]
+          when Synthesis::AndInverter
+            # firtool folds mux(r, 0, mux(s, 1, q)) to ~r & (s | q).
+            # Both gates are commutative. Only accept positive feedback.
+            return unless value.inputs.size == 2
+
+            value.inputs.each_with_index do |set, i|
+              next unless value.inverted[i].zero? && set.is_a?(Ops::BinaryOp) && set.op.to_sym == :|
+
+              input = hold.call(set.left) ? set.right : (set.left if hold.call(set.right))
+              next unless input
+
+              reset = value.inputs[1 - i]
+              if value.inverted[1 - i].zero?
+                next unless reset.is_a?(Ops::UnaryOp) && reset.op.to_sym == :~
+
+                reset = reset.operand
+              end
+              return [input, reset]
+            end
+            nil
+          end
         end
 
         def lower_process(process, presets)
@@ -266,10 +295,13 @@ module RHDL
           literals = mod.assigns.each_with_object({}) do |assign, map|
             map[assign.target.to_s] = assign.expr if assign.expr.is_a?(Ops::Literal)
           end
+          constants = {}.compare_by_identity
           @writes = mod.write_ports.reject do |port|
-            enable = port.enable
-            enable = literals[enable.name.to_s] if enable.is_a?(Ops::Signal)
-            enable.is_a?(Ops::Literal) && enable.value.zero?
+            # firtool can move an initialized array's write enable into
+            # per-word data muxes. A constant low clock still cannot write.
+            next true if literals[port.clock.to_s]&.value&.zero?
+
+            constant_write_bit(port.enable, literals, constants) == 0
           end.group_by { |port| port.memory.to_s }
 
           @memories = {}
@@ -287,23 +319,66 @@ module RHDL
           end
         end
 
+        # Address guards and active-low enables can hide a tied-off child
+        # input under several Synth ANDs. An unknown bit must retain storage
+        # unless another input drives the AND low after edge inversion.
+        def constant_write_bit(node, literals, constants)
+          node = literals[node.name.to_s] if node.is_a?(Ops::Signal)
+          return node.value[0] if node.is_a?(Ops::Literal)
+          return unless node.is_a?(Synthesis::AndInverter)
+          return constants[node] if constants.key?(node)
+
+          result = 1
+          node.inputs.each_with_index do |input, i|
+            bit = constant_write_bit(input, literals, constants)
+            if bit == node.inverted.fetch(i)
+              result = 0
+              break
+            end
+            result = nil if bit.nil?
+          end
+          constants[node] = result
+        end
+
+        # FIRRTL can lower an initialized RAM to one fixed update per word.
+        # Decode only variable addresses, retaining source order for writes
+        # that can select the same word on a given edge.
+        def word_writes(memory, ports)
+          words = Array.new(memory.depth) { [] }
+          ports.each do |port|
+            clock = signal(port.clock).first
+            enable = expression(port.enable).first
+            bits = resize(expression(port.data), memory.width)
+            if port.addr.is_a?(Ops::Literal)
+              words[literal_address(port.addr)]&.push([clock, enable, bits])
+            else
+              addr = expression(port.addr)
+              words.each_with_index do |writes, index|
+                writes << [clock, gate(:and, enable, match_integer(addr, index)), bits]
+              end
+            end
+          end
+          words
+        end
+
+        def literal_address(addr)
+          addr.value & ((1 << addr.width) - 1)
+        end
+
         def lower_memory_ports(mod)
           mod.memories.each do |memory|
             ports = @writes[memory.name.to_s]
             next unless ports
 
-            controls = ports.map do |port|
-              [signal(port.clock).first, expression(port.enable).first,
-               expression(port.addr), resize(expression(port.data), memory.width)]
-            end
+            controls = word_writes(memory, ports)
             @memories.fetch(memory.name.to_s).each_with_index do |outputs, address|
-              # A word is one state element. Multiple write ports compete
-              # only on a rising edge of their respective clocks.
-              writes = controls.map do |clock, enable, addr, bits|
-                [clock, gate(:and, enable, match_integer(addr, address)), bits]
+              writes = controls.fetch(address)
+              value = memory.initial_data&.[](address).to_i
+              if writes.empty?
+                connect(outputs, literal(value, memory.width))
+                next
               end
               clock, enable, data = writes.first
-              value = memory.initial_data&.[](address).to_i
               outputs.each_with_index do |net, i|
                 others = writes.drop(1).map { |clk, en, bits| { clock: clk, en: en, d: bits[i] } } if writes.size > 1
                 @ir.add_dff(d: data[i], q: net, clock: clock, en: enable, reset_value: value[i], other_writes: others)
@@ -312,7 +387,7 @@ module RHDL
           end
           mod.sync_read_ports.each do |port|
             outputs = signal(port.data)
-            inputs = resize(read_memory(port.memory, expression(port.addr)), outputs.size)
+            inputs = resize(read_memory(port.memory, port.addr), outputs.size)
             enable = expression(port.enable).first if port.enable
             clock = signal(port.clock).first
             outputs.each_with_index { |out, i| @ir.add_dff(d: inputs[i], q: out, clock: clock, en: enable) }
@@ -322,7 +397,9 @@ module RHDL
         def read_memory(name, address)
           choices = @memories.fetch(name.to_s)
           empty = Array.new(choices.first.size, zero)
-          address.each do |bit|
+          return choices.fetch(literal_address(address), empty) if address.is_a?(Ops::Literal)
+
+          expression(address).each do |bit|
             choices = choices.each_slice(2).map { |a, b| select_bits(bit, b || empty, a) }
           end
           choices.fetch(0)
@@ -359,7 +436,7 @@ module RHDL
                      expression(expr.base).slice([expr.range.begin, last].min, width) || []
                    when Ops::Concat then expr.parts.reverse.flat_map { |part| expression(part) }
                    when Ops::Resize then expression(expr.expr)
-                   when Ops::MemoryRead then read_memory(expr.memory, expression(expr.addr))
+                   when Ops::MemoryRead then read_memory(expr.memory, expr.addr)
                    else
                      raise ArgumentError, "Unsupported CIRCT expression #{expr.class}"
                    end
@@ -377,6 +454,16 @@ module RHDL
 
         def binary(expr, outputs)
           a = expression(expr.left)
+          # Unpacking a dynamic hw.array_get builds a mux tree after Synth.
+          # Its only ordering tests are unsigned index < constant. From low
+          # to high bits, a differing bit overrides the comparison so far.
+          if expr.op.to_sym == :< && expr.right.is_a?(Ops::Literal)
+            lower = a.each_with_index.reduce(zero) do |previous, (bit, i)|
+              gate(expr.right.value[i].zero? ? :and : :or, gate(:not, bit), previous)
+            end
+            return [lower]
+          end
+
           b = expression(expr.right)
           case expr.op.to_sym
           when :&, :|, :^

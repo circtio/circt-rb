@@ -7,6 +7,7 @@ module RHDL
   module Codegen
     module CIRCT
       class InvalidModule < ArgumentError; end
+      class FrontendError < ArgumentError; end
 
       # Retain bounded, immutable verification results. The executable identity
       # is checked even on a cache hit and failed compilations are never cached.
@@ -23,8 +24,8 @@ module RHDL
 
         module_function
 
-        def identity
-          executable.last
+        def identity(tool = 'circt-opt')
+          executable(tool).last
         end
 
         def compatible_version?(output)

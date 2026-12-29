@@ -3,6 +3,18 @@
 # Run in an empty project. A pure compiler client can ingest and export
 # verified designs without a Ruby hardware frontend or a simulator.
 require 'circt/core'
+firrtl = <<~FIR
+  FIRRTL version 5.1.0
+  circuit External:
+    public module External:
+      input a: UInt<8>
+      input b: UInt<8>
+      output y: UInt<8>
+      connect y, xor(a, b)
+FIR
+external = CIRCT.compile(firrtl, frontend: :firrtl)
+raise 'FIRRTL input was lost' unless external.firrtl == firrtl && external.top_name == 'External'
+raise 'Missing hardware' unless external.operations.map(&:name).include?('comb.xor')
 File.write('tiny.sv', 'module tiny(input [7:0] a, b, output [7:0] y); assign y = a ^ b; endmodule')
 compiled = CIRCT.compile('tiny.sv', frontend: :systemverilog, top: 'tiny')
 raise 'Unexpected frontend dependency' if defined?(CIRCT::DSL)
@@ -31,12 +43,17 @@ dut.propagate
 raise 'Incorrect Ruby result' unless dut.get_output(:y) == 0xa5
 
 # Re-enter through Ruby elaboration, never reuse the original import's MLIR.
-regenerated = CIRCT.compile(component, frontend: :ruby, top: 'regenerated')
+regenerated = CIRCT.compile(component, frontend: :ruby, top: 'regenerated', fresh: true)
+raise 'Missing FIRRTL stage' unless regenerated.provenance.fetch('lowering') == 'firrtl'
+replayed = CIRCT.compile(regenerated.firrtl, frontend: :firrtl)
+raise 'Inconsistent FIRRTL lowering' unless replayed.bytecode == regenerated.bytecode
 raise 'Unexpected design identity' unless regenerated.top_name == 'regenerated' &&
                                          regenerated.fingerprint != compiled.fingerprint
 
 require 'circt/sim/rust'
-CIRCT::Session.open(regenerated, backend: :interpreter) do |sim|
-  sim.poke(:a, 0x5a).poke(:b, 0xff).evaluate.expect(:y, 0xa5)
+[external, regenerated, replayed].each do |design|
+  CIRCT::Session.open(design, backend: :interpreter) do |sim|
+    sim.poke(:a, 0x5a).poke(:b, 0xff).evaluate.expect(:y, 0xa5)
+  end
 end
-puts 'Verified standalone import, Ruby raising, re-elaboration and native simulation.'
+puts 'Verified standalone FIRRTL input, import, Ruby re-elaboration and native simulation.'

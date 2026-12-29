@@ -22,8 +22,10 @@ module RHDL
           definitions = design.hierarchy
           # The bit-lowering pass expects a DAG of integer operations. Leave
           # array update muxes and transparent feedback loops as cell inputs.
+          # FIRRTL can put a separate integer mux on each word of a vector
+          # register, so the mux result alone cannot identify array updates.
           cells = definitions.values.any? do |mod|
-            mod.operations.any? { |op| state_mux?(op) }
+            mod.operations.any? { |op| state_mux?(op) || (op.name == 'seq.firreg' && op.results.first.depth.positive?) }
           end
           primitive = definitions.values.all? do |mod|
             mod.operations.all? { |op| !op.name.start_with?('comb.') || PRIMITIVES.include?(op.name) }

@@ -6,7 +6,7 @@
 # - to_ir: Generate CIRCT MLIR (hw/comb/seq)
 # - to_verilog: Generate Verilog via CIRCT MLIR tooling
 # - to_circt: Generate CIRCT MLIR (hw/comb/seq)
-# - to_firrtl: Generate FIRRTL text from CIRCT IR
+# - to_firrtl: Export the elaborated FIRRTL circuit
 #
 # These methods work with the behavior, structure, and sequential DSLs to produce
 # synthesizable HDL output.
@@ -60,11 +60,9 @@ module RHDL
           to_ir(top_name: top_name, parameters: parameters)
         end
 
-        # Generate FIRRTL text from CIRCT IR for a single module.
-        def to_firrtl(top_name: nil)
-          RHDL::Codegen::CIRCT::FIRRTL.generate(
-            to_circt_nodes(top_name: top_name)
-          )
+        # Return the same circuit used for compilation, with all its children.
+        def to_firrtl(top_name: nil, parameters: {}, fresh: false)
+          to_firrtl_hierarchy(top_name: top_name, parameters: parameters, fresh: fresh)
         end
 
         # Generate CIRCT MLIR for this component hierarchy.
@@ -88,8 +86,8 @@ module RHDL
           )
         end
 
-        def to_firrtl_hierarchy(top_name: nil, parameters: {})
-          to_circt_design(top_name: top_name, parameters: parameters).firrtl
+        def to_firrtl_hierarchy(top_name: nil, parameters: {}, fresh: false)
+          to_circt_design(top_name: top_name, parameters: parameters, fresh: fresh).firrtl
         end
 
         def to_mlir_hierarchy(top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false)
@@ -161,7 +159,7 @@ module RHDL
           # declaration to produce valid CIRCT module signatures.
           deduped_port_defs = []
           seen_port_keys = {}
-          _port_defs.each do |p|
+          resolved_port_defs(resolved_params).each do |p|
             key = [p[:name].to_s, p[:direction].to_s]
             next if seen_port_keys[key]
 
@@ -176,6 +174,8 @@ module RHDL
               name: p[:name],
               direction: p[:direction],
               width: resolved_width,
+              aggregate: p[:aggregate],
+              member: p[:member],
               default: p[:default].nil? ? nil : evaluate_port_default(
                 p[:default], resolved_params: resolved_params, resolved_width: resolved_width
               )
@@ -191,6 +191,8 @@ module RHDL
           presets = respond_to?(:_initial_values) ? _initial_values : {}
 
           instance_port_info = build_instance_port_info(children)
+          signals = _signals(resolved_params)
+          output_names = instance_output_names(ports, signals, behavior_result)
 
           instance_driven_signals = Set.new
           signal_assigns = []
@@ -198,9 +200,9 @@ module RHDL
             source, dest = conn[:source], conn[:dest]
             if source.is_a?(Array) && source.length == 2 && dest.is_a?(Symbol)
               instance_driven_signals.add(dest)
-              src_inst, src_port = source
-              src_wire = "#{src_inst}__#{src_port}"
-              src_width = instance_port_info[[src_inst, src_port]]&.dig(:width) || find_signal_width(dest, resolved_params)
+              key = source.map(&:to_sym)
+              src_wire = output_names[key]
+              src_width = instance_port_info.dig(key, :width) || find_signal_width(dest, resolved_params)
               signal_assigns << RHDL::Codegen::CIRCT::IR::Assign.new(
                 target: dest.to_s,
                 expr: RHDL::Codegen::CIRCT::IR::Signal.new(name: src_wire, width: src_width)
@@ -218,11 +220,12 @@ module RHDL
           instance_output_nets = []
           _instance_defs.each do |inst_def|
             inst_def[:connections].each_key do |port_name|
-              info = instance_port_info[[inst_def[:name], port_name]]
+              key = [inst_def[:name].to_sym, port_name.to_sym]
+              info = instance_port_info[key]
               next unless info && info[:direction] == :out
 
               instance_output_nets << RHDL::Codegen::CIRCT::IR::Net.new(
-                name: "#{inst_def[:name]}__#{port_name}",
+                name: output_names[key],
                 width: info[:width]
               )
             end
@@ -236,7 +239,7 @@ module RHDL
           regs = []
           instance_nets = []
           signal_names = Set.new
-          _signals(resolved_params).each do |signal|
+          signals.each do |signal|
             signal_names.add(signal.name)
             should_be_net = instance_driven_signals.include?(signal.name) || assign_driven_signals.include?(signal.name)
 
@@ -261,7 +264,7 @@ module RHDL
           wires = behavior_result[:wires]
           nets = (wires + instance_nets + instance_output_nets).uniq { |net| net.name.to_s }
 
-          instances = structure_to_circt_instances
+          instances = structure_to_circt_instances(instance_port_info, output_names)
 
           memories = []
           write_ports = []
@@ -501,11 +504,12 @@ module RHDL
             )
           end
 
-          # Generate async read assigns
+          # Retain the address source width through elaboration. Narrowing to
+          # the memory index first would turn out-of-range accesses into aliases.
           if respond_to?(:_async_reads)
             _async_reads.each do |read_def|
               mem_def = mem_defs[read_def.memory]
-              addr_width = mem_def&.addr_width || 8
+              addr_width = signal_widths[read_def.addr.to_sym] || mem_def&.addr_width || 8
               data_width = mem_def&.width || 8
 
               read_expr = RHDL::Codegen::CIRCT::IR::MemoryRead.new(
@@ -532,7 +536,7 @@ module RHDL
           if respond_to?(:_sync_writes)
             _sync_writes.each do |write_def|
               mem_def = mem_defs[write_def.memory]
-              addr_width = mem_def&.addr_width || 8
+              addr_width = signal_widths[write_def.addr.to_sym] || mem_def&.addr_width || 8
               data_width = mem_def&.width || 8
 
               write_ports << RHDL::Codegen::CIRCT::IR::MemoryWritePort.new(
@@ -550,7 +554,7 @@ module RHDL
           if respond_to?(:_sync_reads)
             _sync_reads.each do |read_def|
               mem_def = mem_defs[read_def.memory]
-              addr_width = mem_def&.addr_width || 8
+              addr_width = signal_widths[read_def.addr.to_sym] || mem_def&.addr_width || 8
 
               sync_read_ports << RHDL::Codegen::CIRCT::IR::MemorySyncReadPort.new(
                 memory: read_def.memory,
@@ -565,8 +569,28 @@ module RHDL
           { memories: memories, assigns: assigns, write_ports: write_ports, sync_read_ports: sync_read_ports }
         end
 
+        # A child output can feed both a parent pin and sibling inputs. Name
+        # that wire once, without shadowing a real signal such as u__result.
+        def instance_output_names(ports, signals, behavior)
+          reserved = ports.map { |port| port.name.to_s }.to_set
+          ports.each { |port| reserved.add(port.aggregate.to_s) if port.aggregate }
+          instances = _instance_defs.map { |instance| instance[:name].to_s }
+          conflict = instances.find { |name| reserved.include?(name) }
+          raise ArgumentError, "Conflicting FIRRTL instance and port #{conflict} in #{self}" if conflict
+
+          reserved.merge(instances)
+          signals.each { |signal| reserved.add(signal.name.to_s) }
+          behavior[:wires].each { |wire| reserved.add(wire.name.to_s) }
+          behavior[:assigns].each { |assign| reserved.add(assign.target.to_s) }
+          Hash.new do |names, key|
+            wire = key.join('__')
+            wire = "_#{wire}" until reserved.add?(wire)
+            names[key] = wire
+          end
+        end
+
         # Generate CIRCT instances from structure definitions
-        def structure_to_circt_instances
+        def structure_to_circt_instances(instance_port_info = {}, output_names = {})
           _instance_defs.map do |inst_def|
             component_class = inst_def[:component_class]
             # Build a map of port names to directions from the component class
@@ -578,15 +602,17 @@ module RHDL
             end
 
             connections = inst_def[:connections].map do |port_name, signal|
-              direction = port_directions[port_name] || :in
+              key = [inst_def[:name].to_sym, port_name.to_sym]
+              direction = instance_port_info.dig(key, :direction) || port_directions[port_name] || :in
               # For output ports, use intermediate wire name instead of parent signal
               # This prevents BLKANDNBLK errors where output is driven by both
               # instance port and assign statement
               signal_name = if direction == :out
-                              "#{inst_def[:name]}__#{port_name}"
+                              output_names[key] || key.join('__')
                             elsif signal.is_a?(Array) && signal.length == 2
                               # Instance-to-instance connection: [:src_inst, :src_port]
-                              "#{signal[0]}__#{signal[1]}"
+                              source = signal.map(&:to_sym)
+                              output_names[source] || source.join('__')
                             else
                               signal.to_s
                             end

@@ -80,7 +80,8 @@ module RHDL
         end
 
         def signed_binary(op, other, result_bits)
-          BehaviorBinaryOp.new(op, self, wrap(other), width: result_bits)
+          operand = other.is_a?(Integer) ? BehaviorLiteral.new(other, width: width) : wrap(other)
+          BehaviorBinaryOp.new(op, self, operand, width: result_bits)
         end
         private :signed_binary
 
@@ -679,7 +680,7 @@ module RHDL
         end
 
         def lit(value, width:)
-          BehaviorLiteral.new(value, width: width)
+          BehaviorLiteral.new(value & ((1 << width) - 1), width: width)
         end
 
         # Simple if-else for single expression
@@ -1143,7 +1144,7 @@ module RHDL
 
         # Helper for creating literal values with explicit width
         def lit(value, width:)
-          BehaviorLiteral.new(value, width: width)
+          BehaviorLiteral.new(value & ((1 << width) - 1), width: width)
         end
 
         # Helper for concatenation

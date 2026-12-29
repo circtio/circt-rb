@@ -3,6 +3,7 @@
 require 'json'
 require_relative 'host'
 require_relative 'source_map'
+require_relative 'firrtl'
 
 module RHDL
   module Codegen
@@ -11,7 +12,7 @@ module RHDL
       # backend-specific projections share the same unmodified bytecode.
       class Design
         # Reuse a verified design across consumers only when re-elaboration
-        # produced the identical operation graph and source selections. Never
+        # produced identical FIRRTL, bindings and source selections. Never
         # cache by class alone: DSL blocks can close over mutable state.
         MAX_ENTRIES = 16
         MAX_CACHE_BYTES = 8 * 1024 * 1024
@@ -98,6 +99,17 @@ module RHDL
           [report, wrapper ? design.wrap(&wrapper) : design]
         end
 
+        def self.from_firrtl(text, top: nil, allow_latches: false)
+          design = allocate
+          firrtl = text.dup.freeze
+          source = FIRRTL::Lowering.lower(firrtl, allow_latches: allow_latches)
+          top = FIRRTL.circuit_name(firrtl) if top.to_s.empty?
+          design.send(:initialize_verified, source, top, nil, nil, firrtl: firrtl,
+                      provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl', 'allow_latches' => allow_latches })
+          FIRRTL::Lowering.validate_latches!(design) if allow_latches
+          design
+        end
+
         def self.from_mlir(text, top: nil, emission: nil, hints: nil, &wrapper)
           design = allocate
           design.send(:initialize_verified, text, top, emission, hints)
@@ -132,14 +144,14 @@ module RHDL
           result
         end
 
-        def self.from_instance(component, top_name: nil)
+        def self.from_instance(component, top_name: nil, fresh: false)
           klass = component.class
           unless klass.respond_to?(:to_circt_design)
             raise ArgumentError, "Unsupported component for CIRCT compilation: #{klass}"
           end
 
           hierarchy = Elaboration.new(klass, top_name, **Elaboration.capture(component))
-          cached_design(hierarchy.build(fresh: false))
+          compile_entries(hierarchy.build(fresh: fresh), fresh: fresh)
         end
 
         def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})
@@ -148,21 +160,46 @@ module RHDL
           source = hierarchy.imported_source(core_mlir_path) unless fresh
           return new(entries, source: source) if source
 
-          fresh ? new(entries) : cached_design(entries)
+          compile_entries(entries, fresh: fresh)
         end
 
-        def self.cached_design(entries)
-          key, size = graph_key(entries)
-          return new(entries) if !key || size > MAX_CACHE_BYTES
+        def self.compile_entries(entries, fresh:)
+          input = emit_firrtl(entries)
+          fresh ? new(entries, input: input) : cached_design(entries, input)
+        end
 
+        # The exact emitted circuit includes clocking, memory images,
+        # parameter bindings and the portable source paths. Read the digests
+        # before checking the cache so edits that leave the logic unchanged
+        # still update the debug map.
+        RubyInput = Struct.new(:text, :files, :latches)
+        private_constant :RubyInput
+
+        def self.emit_firrtl(entries)
+          modules = entries.map(&:first)
+          roots = entries.to_h { |mod, _, _, root| [mod.name.to_s, root] }
+          files = {}
+          latches = []
+          text = FIRRTL.generate_hierarchy(modules, top_name: modules.last.name, sources: files,
+                                           roots: roots, latches: latches)
+          RubyInput.new(text.freeze, files, latches.freeze)
+        end
+
+        def self.cached_design(entries, input)
+          metadata = entries.map { |_, name, external| [name, external] }
+          size = input.text.bytesize
+          return new(entries, input: input) if size > MAX_CACHE_BYTES
+
+          key = [Verifier.identity, Verifier.identity('firtool'), Digest::SHA256.digest(input.text),
+                 Digest::SHA256.digest(JSON.generate([input.files, input.latches, metadata]))]
           cached = @cache_lock.synchronize do
             hit = @cache.delete(key)
             @cache[key] = hit if hit
           end
           return cached.first if cached
 
-          design = new(entries)
-          size += design.mlir.bytesize
+          design = new(entries, input: input)
+          size += design.mlir.bytesize + design.bytecode.bytesize
           return design if size > MAX_CACHE_BYTES
 
           @cache_lock.synchronize do
@@ -177,20 +214,9 @@ module RHDL
           design
         end
 
-        private_class_method :cached_design
+        private_class_method :compile_entries, :cached_design, :emit_firrtl
 
-        def self.graph_key(entries)
-          # Marshal captures widths, literal defaults, memory images and
-          # expression sharing. Its bytes are hashed only and never loaded.
-          bytes = Marshal.dump(entries)
-          [[Verifier.identity, Digest::SHA256.digest(bytes)], bytes.bytesize]
-        rescue TypeError
-          # Objects carrying user-defined methods cannot be marshalled.
-          nil
-        end
-        private_class_method :graph_key
-
-        def initialize(entries, source: nil)
+        def initialize(entries, source: nil, input: nil)
           elaborated = entries.map(&:first)
           @component_names = entries.to_h { |mod, class_name| [mod.name.to_s, class_name] }.freeze
           @external_state_modules = entries.filter_map do |mod, _, external|
@@ -201,24 +227,20 @@ module RHDL
             return
           end
 
-          lookup = MLIR.build_module_lookup(elaborated)
-          @source_map = {}
-          @source_files = {}
-          @provenance = {}.freeze
-          bodies = entries.map do |mod, _, _, source_root|
-            @source_map[mod.name.to_s] = :generated
-            MLIR.generate_module(mod, module_lookup: lookup, sources: @source_files, source_root: source_root)
-          end
-          @top_mlir = bodies.last.freeze
-          @mlir = bodies.one? ? @top_mlir : bodies.join("\n\n").freeze
+          @source_map = @component_names.keys.to_h { |name| [name, :generated] }.freeze
+          @top_name = elaborated.last.name.to_s.dup.freeze
+          @firrtl = input.text
+          @source_files = input.files
+          @provenance = { 'frontend' => 'ruby', 'lowering' => 'firrtl', 'latches' => input.latches }.freeze
+          @mlir = FIRRTL::Lowering.lower(@firrtl, allow_latches: !input.latches.empty?).freeze
+          @top_mlir = @mlir
           verified = Verifier.compile(@mlir)
           @fingerprint = verified.fingerprint
           @bytecode = verified.bytecode
-          @top_name = elaborated.last.name.to_s.dup.freeze
           @views = {}
           @view_lock = Mutex.new
           freeze_graph(@source_files)
-          @source_map.freeze
+          FIRRTL::Lowering.validate_latches!(self) unless input.latches.empty?
           @flat = {}
           @flat_lock = Mutex.new
           freeze
@@ -322,12 +344,18 @@ module RHDL
         end
 
         def firrtl
+          return @firrtl if @firrtl
+
+          # A typed projection of an external declaration has no drivers.
+          # Treating it like a Ruby module would silently tie its outputs low.
+          executable!
           FIRRTL.generate_hierarchy(modules, top_name: top.name)
         end
 
         private
 
-        def initialize_verified(source, selected, emission, hints, generated: nil, sources: nil, provenance: nil)
+        def initialize_verified(source, selected, emission, hints, generated: nil, sources: nil, provenance: nil, firrtl: nil)
+          @firrtl = firrtl
           verified = Verifier.compile(source)
           @bytecode = verified.bytecode
           @fingerprint = verified.fingerprint

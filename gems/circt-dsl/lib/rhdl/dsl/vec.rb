@@ -68,17 +68,14 @@ module RHDL
             direction: direction
           }
 
-          # For ports, add flattened individual ports
+          return unless %i[input output].include?(direction)
+
           resolved_count = resolve_class_width(count)
-          if direction == :input || direction == :output
-            resolved_count.times do |i|
-              port_name = "#{name}_#{i}".to_sym
-              if direction == :input
-                _port_defs << { name: port_name, direction: :in, width: width, default: nil }
-              else
-                _port_defs << { name: port_name, direction: :out, width: width }
-              end
-            end
+          raise ArgumentError, "Invalid vector length for #{name}" unless resolved_count.is_a?(Integer) && resolved_count.positive?
+
+          resolved_count.times do |i|
+            _port_defs << { name: :"#{name}_#{i}", aggregate: name, member: i, count: count,
+                            direction: direction == :input ? :in : :out, width: width, default: nil }
           end
         end
 
@@ -131,7 +128,8 @@ module RHDL
           )
 
           @vecs[vd[:name]] = vec_inst
-          instance_variable_set(:"@#{vd[:name]}", vec_inst)
+          # Behavior looks up the aggregate in @vecs. Keep parameter bindings intact.
+          instance_variable_set(:"@#{vd[:name]}", vec_inst) unless self.class._parameter_defs.key?(vd[:name])
         end
       end
     end

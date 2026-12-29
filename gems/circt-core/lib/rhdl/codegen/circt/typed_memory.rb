@@ -91,10 +91,19 @@ module RHDL
           result = op.results.first
           args = op.operands.map { |id| value(id) }
           case op.name
+          when 'hw.wire' then args.fetch(0)
           when 'hw.aggregate_constant'
             fields = op.attributes.fetch('fields')
             unsupported(op, 'invalid array constant') unless fields.size == result.depth
-            memory(op, words: fields.reverse.map { |item| integer(item, result.element_width) })
+            words = fields.reverse.map { |item| integer(item, result.element_width) }
+            # firtool turns small muxes into anonymous constant tables. Keep
+            # them combinational so they never become mutable simulator state
+            # or add non-byte data to a board's RAM checkpoint.
+            if result.depth <= IR::MAX_REGISTER_ARRAY_DEPTH && !@scope.storage.key?(op)
+              words.map { |word| literal(word, result.element_width) }
+            else
+              memory(op, words: words)
+            end
           when 'hw.array_create' then args.reverse
           when 'hw.array_slice'
             array, base = args

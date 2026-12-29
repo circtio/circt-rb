@@ -50,7 +50,7 @@ module RHDL
       end
       alias_method :to_ir, :ir
 
-      # FIRRTL text generated from CIRCT IR nodes.
+      # Return the original FIRRTL input for Ruby and FIRRTL designs.
       def firrtl(component, top_name: nil)
         firrtl_for_verilog(component, top_name: top_name)
       end
@@ -100,7 +100,7 @@ module RHDL
       end
       alias_method :to_verilog_from_mlir, :verilog_from_mlir
 
-      # Export component via CIRCT path (RHDL DSL -> CIRCT MLIR -> external Verilog).
+      # Export component via CIRCT path (Ruby DSL -> FIRRTL -> HW MLIR -> Verilog).
       def verilog_via_circt(component, top_name: nil, tool: CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
         # Preserve the symbol table chosen by firtool. A name ending in
         # _fir can be a real port in this module or any of its children.

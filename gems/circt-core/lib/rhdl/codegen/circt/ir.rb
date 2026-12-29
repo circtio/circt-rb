@@ -45,12 +45,16 @@ module RHDL
         end
 
         class Port
-          attr_reader :name, :direction, :width, :default
+          # The flat name is the simulator pin. For aggregate ports, member is
+          # an integer vector index or the field name of the parent bundle.
+          attr_reader :name, :direction, :width, :default, :aggregate, :member
 
-          def initialize(name:, direction:, width:, default: nil)
+          def initialize(name:, direction:, width:, default: nil, aggregate: nil, member: nil)
             @name = name
             @direction = direction
             @width = width
+            @aggregate = aggregate
+            @member = member
             @default = default
           end
         end
@@ -139,27 +143,27 @@ module RHDL
         # Expressions form shared graphs. Visit a node only once, even when
         # scanning a long chain of conditional updates to the same word.
         def self.references_signal?(expr, target, seen = {}.compare_by_identity)
-          return false if !expr || seen.key?(expr)
+          stack = [expr]
+          until stack.empty?
+            node = stack.pop
+            next if node.nil? || seen.key?(node)
 
-          seen[expr] = true
-          case expr
-          when Signal then expr.name.to_s == target.to_s
-          when UnaryOp then references_signal?(expr.operand, target, seen)
-          when BinaryOp
-            references_signal?(expr.left, target, seen) || references_signal?(expr.right, target, seen)
-          when Mux
-            references_signal?(expr.condition, target, seen) ||
-              references_signal?(expr.when_true, target, seen) || references_signal?(expr.when_false, target, seen)
-          when Concat then expr.parts.any? { |part| references_signal?(part, target, seen) }
-          when Slice then references_signal?(expr.base, target, seen)
-          when Resize then references_signal?(expr.expr, target, seen)
-          when Case
-            references_signal?(expr.selector, target, seen) ||
-              expr.cases.each_value.any? { |branch| references_signal?(branch, target, seen) } ||
-              references_signal?(expr.default, target, seen)
-          when MemoryRead then references_signal?(expr.addr, target, seen)
-          else false
+            seen[node] = true
+            case node
+            when Signal then return true if node.name.to_s == target.to_s
+            when UnaryOp then stack << node.operand
+            when BinaryOp then stack << node.right << node.left
+            when Mux then stack << node.when_false << node.when_true << node.condition
+            when Concat then stack.concat(node.parts)
+            when Slice then stack << node.base
+            when Resize then stack << node.expr
+            when Case
+              stack << node.default << node.selector
+              stack.concat(node.cases.values)
+            when MemoryRead then stack << node.addr
+            end
           end
+          false
         end
 
         class Expr

@@ -28,7 +28,8 @@ module RHDL
         end
 
         # Build port width map with resolved parameterized widths
-        component_class._port_defs.each do |p|
+        ports = component_class.resolved_port_defs(@resolved_params)
+        ports.each do |p|
           @port_widths[p[:name]] = resolve_width.call(p[:width])
         end
         component_class._signal_defs.each do |s|
@@ -36,7 +37,7 @@ module RHDL
         end
 
         # Create accessor methods for all ports and signals with resolved widths
-        component_class._port_defs.each do |p|
+        ports.each do |p|
           resolved_width = resolve_width.call(p[:width])
           if p[:direction] == :out
             define_singleton_method(p[:name]) { OutputProxy.new(p[:name], resolved_width, self) }
@@ -141,9 +142,9 @@ module RHDL
         Mux.new(cond, true_expr, false_expr, width)
       end
 
-      # Helper for creating literal values with explicit width
+      # Match the interpreter's bit pattern before signedness is inferred.
       def lit(value, width:)
-        Literal.new(value, width)
+        Literal.new(value & ((1 << width) - 1), width)
       end
 
       # Helper for concatenation

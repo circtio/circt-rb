@@ -1,9 +1,12 @@
 # circt-core
 
-CIRCT MLIR compiler, typed host and verified hardware designs.
+Compile FIRRTL, hardware MLIR or bytecode into a verified hardware design.
 
 ```ruby
 require 'circt/core'
+
+design = CIRCT.compile(File.read('board.fir'), frontend: :firrtl)
+puts design.mlir
 ```
 
 Use the same SDK version for all CIRCT Ruby packages. See the

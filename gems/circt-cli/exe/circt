@@ -19,7 +19,7 @@ def show_help
     Commands:
       tui           Launch interactive TUI debugger
       diagram       Generate circuit diagrams
-      export        Export components to Verilog
+      export        Export components to Verilog or FIRRTL
       import        Import Verilog/mixed/CIRCT into RHDL DSL
       gates         Gate-level synthesis
       examples      Run example emulators (mos6502, apple2, gameboy, riscv, ao486, sparc64)
@@ -153,7 +153,6 @@ def handle_export(args)
     all: false,
     scope: 'all',
     clean: false,
-    tool: RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL,
     tool_args: []
   }
 
@@ -161,14 +160,15 @@ def handle_export(args)
     opts.banner = <<~BANNER
       Usage: #{command_name} export [options] [ComponentRef]
 
-      Export HDL components to Verilog.
+      Export HDL components to Verilog or FIRRTL.
 
       Single component mode:
         #{command_name} export --lang verilog --out ./output RHDL::HDL::Counter
+        #{command_name} export --lang firrtl --top MyCounter --out ./output CIRCT::HDL::Counter
 
       Batch mode (export all components):
         #{command_name} export --all
-        #{command_name} export --all --scope lib
+        #{command_name} export --all --lang firrtl --scope lib
         #{command_name} export --all --scope examples
 
       CIRCT tooling export:
@@ -179,14 +179,14 @@ def handle_export(args)
 
     opts.on('--all', 'Export all components') { options[:all] = true }
     opts.on('--scope SCOPE', 'Batch scope: all, lib, or examples') { |v| options[:scope] = v }
-    opts.on('--clean', 'Clean all generated HDL files') { options[:clean] = true }
-    opts.on('--lang LANG', 'Target language: verilog') { |v| options[:lang] = v }
-    opts.on('--tool CMD', "External tool command for CIRCT MLIR->Verilog export (default: #{options[:tool]})") { |v| options[:tool] = v }
-    opts.on('--tool-arg ARG', 'Extra argument for external tool (repeatable)') do |v|
+    opts.on('--clean', 'Clean generated .v and .fir files in the default export directories') { options[:clean] = true }
+    opts.on('--lang LANG', 'Target language: verilog (batch default) or firrtl') { |v| options[:lang] = v }
+    opts.on('--tool CMD', 'Verilog exporter (default: firtool)') { |v| options[:tool] = v }
+    opts.on('--tool-arg ARG', 'Extra Verilog exporter argument (repeatable)') do |v|
       options[:tool_args] << v
     end
-    opts.on('--out DIR', 'Output directory') { |v| options[:out] = v }
-    opts.on('--top NAME', 'Override top module/entity name') { |v| options[:top] = v }
+    opts.on('--out DIR', 'Output directory (batch default: export/verilog or export/firrtl)') { |v| options[:out] = v }
+    opts.on('--top NAME', 'Override the top module name for one component') { |v| options[:top] = v }
     opts.on('-h', '--help', 'Show this help') do
       puts opts
       exit 0

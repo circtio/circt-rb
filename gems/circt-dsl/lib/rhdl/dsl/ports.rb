@@ -50,6 +50,37 @@ module RHDL
           @_port_defs ||= []
         end
 
+        # Class declarations retain the default interface for introspection.
+        # Bind parameterized vectors for each instance without changing it.
+        def resolved_port_defs(parameters)
+          return _port_defs unless _port_defs.any? { |port| port[:aggregate] }
+
+          ports = _port_defs.flat_map do |port|
+            next port unless port[:count].is_a?(Symbol)
+            next [] unless port[:member].zero?
+
+            count = resolve_class_width(port[:count], parameters)
+            unless count.is_a?(Integer) && count.positive?
+              raise ArgumentError, "Invalid vector length for #{port[:aggregate]}"
+            end
+
+            Array.new(count) { |i| port.merge(name: :"#{port[:aggregate]}_#{i}", member: i) }
+          end
+
+          # Repeated scalar declarations are legal. A flattened member must
+          # own its pin uniquely, even if a larger vector only now reaches it.
+          seen = {}
+          ports.each do |port|
+            name = port[:name].to_s
+            if seen.key?(name) && (seen[name] || port[:aggregate])
+              raise ArgumentError, "Conflicting aggregate port #{name} in #{self}"
+            end
+
+            seen[name] = port[:aggregate]
+          end
+          ports
+        end
+
         def _signal_defs
           @_signal_defs ||= []
         end
@@ -88,13 +119,7 @@ module RHDL
             val = _parameter_defs[width]
             case val
             when Proc
-              # For class-level resolution, evaluate proc with defaults
-              eval_context = Object.new
-              _parameter_defs.each do |k, v|
-                next if v.is_a?(Proc)
-                eval_context.instance_variable_set(:"@#{k}", v)
-              end
-              eval_context.instance_exec(&val)
+              resolve_codegen_parameters(parameters).fetch(width)
             when Integer
               val
             else
@@ -107,7 +132,7 @@ module RHDL
 
         # DSL-compatible _ports accessor for behavior module
         def _ports(parameters = {})
-          _port_defs.map do |pd|
+          resolved_port_defs(parameters).map do |pd|
             PortDef.new(pd[:name], pd[:direction], resolve_class_width(pd[:width], parameters), pd[:default])
           end
         end
@@ -204,7 +229,7 @@ module RHDL
 
       # Create ports from class-level definitions
       def setup_ports_from_class_defs
-        self.class._port_defs.each do |pd|
+        self.class.resolved_port_defs(parameter_values).each do |pd|
           w = resolve_width(pd[:width])
           case pd[:direction]
           when :in

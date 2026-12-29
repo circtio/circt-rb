@@ -8,8 +8,6 @@ require 'pathname'
 module RHDL
   module Codegen
     module CIRCT
-      class FrontendError < ArgumentError; end
-
       # An external emitter need only return a String containing HW MLIR or
       # bytecode. For richer provenance return an Emission with the same data.
       class Compiler
@@ -17,14 +15,17 @@ module RHDL
 
         def initialize
           @emitters = {}
-          register(:ruby) do |component, top:, **options|
+          register(:ruby) do |component, top:, fresh: false, **options|
             if component.is_a?(Class)
-              component.to_circt_design(top_name: top, **options)
+              component.to_circt_design(top_name: top, fresh: fresh, **options)
             else
               raise FrontendError, 'An elaborated instance has fixed parameters' unless options.empty?
 
-              Design.from_instance(component, top_name: top)
+              Design.from_instance(component, top_name: top, fresh: fresh)
             end
+          end
+          register(:firrtl) do |text, top:, allow_latches: false|
+            Design.from_firrtl(text, top: top, allow_latches: allow_latches)
           end
           register(:mlir) do |mlir, top:, files: [], provenance: nil, hints: nil|
             Emission.new(mlir: mlir, top: top, files: files, provenance: provenance, hints: hints)
@@ -34,7 +35,7 @@ module RHDL
         end
 
         def register(name, &emitter)
-          raise ArgumentError, 'A frontend must emit MLIR' unless emitter
+          raise ArgumentError, 'A frontend requires an emitter block' unless emitter
           raise ArgumentError, "Frontend already registered #{name}" if @emitters.key?(name.to_sym)
 
           @emitters[name.to_sym] = emitter

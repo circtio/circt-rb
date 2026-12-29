@@ -38,7 +38,7 @@ module CirctGem
     when :host
       # A glob silently yields an empty gem if the sibling checkout or the
       # directory link is missing. Keep this list in sync with Host::SOURCES.
-      %w[host.cpp divider.h rewrite.h arc_probes.h arc_presets.h initializers.h
+      %w[host.cpp divider.h rewrite.h arc_probes.h arc_presets.h firrtl_attributes.h firrtl_rom.h initializers.h
          lower_processes.h resolve_signals.h].map do |file|
         path = "lib/rhdl/codegen/circt/native/#{file}"
         unless File.file?(File.join(dir, path))

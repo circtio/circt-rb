@@ -20,6 +20,10 @@ module RHDL
         @verilog_dir ||= File.join(project_root, 'export/verilog')
       end
 
+      def self.firrtl_dir
+        @firrtl_dir ||= File.join(project_root, 'export/firrtl')
+      end
+
       def self.gates_dir
         @gates_dir ||= File.join(project_root, 'export/gates')
       end

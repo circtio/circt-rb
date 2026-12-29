@@ -60,24 +60,7 @@ module RHDL
         #   output_bundle :axi, AxiLite  # equivalent to flipped: true
         #
         def input_bundle(name, bundle_class, flipped: false)
-          _bundle_defs << {
-            name: name,
-            bundle_class: bundle_class,
-            direction: :input,
-            flipped: flipped
-          }
-
-          # Add flattened ports
-          bundle_class.fields.each do |field|
-            effective_dir = flipped ? field.flipped_direction : field.direction
-            port_name = "#{name}_#{field.name}".to_sym
-
-            if effective_dir == :input
-              _port_defs << { name: port_name, direction: :in, width: field.width, default: nil }
-            else
-              _port_defs << { name: port_name, direction: :out, width: field.width }
-            end
-          end
+          declare_bundle(name, bundle_class, :input, flipped)
         end
 
         # Define an output Bundle port (flipped by default for consumer interface)
@@ -87,23 +70,17 @@ module RHDL
         # @param flipped [Boolean] Reverse field directions (default: true for output)
         #
         def output_bundle(name, bundle_class, flipped: true)
-          _bundle_defs << {
-            name: name,
-            bundle_class: bundle_class,
-            direction: :output,
-            flipped: flipped
-          }
+          declare_bundle(name, bundle_class, :output, flipped)
+        end
 
-          # Add flattened ports
+        private
+
+        def declare_bundle(name, bundle_class, direction, flipped)
+          _bundle_defs << { name: name, bundle_class: bundle_class, direction: direction, flipped: flipped }
           bundle_class.fields.each do |field|
-            effective_dir = flipped ? field.flipped_direction : field.direction
-            port_name = "#{name}_#{field.name}".to_sym
-
-            if effective_dir == :input
-              _port_defs << { name: port_name, direction: :in, width: field.width, default: nil }
-            else
-              _port_defs << { name: port_name, direction: :out, width: field.width }
-            end
+            effective = flipped ? field.flipped_direction : field.direction
+            _port_defs << { name: :"#{name}_#{field.name}", aggregate: name, member: field.name,
+                            direction: effective == :input ? :in : :out, width: field.width, default: nil }
           end
         end
       end
@@ -123,7 +100,8 @@ module RHDL
           )
 
           @bundles[bd[:name]] = bundle_inst
-          instance_variable_set(:"@#{bd[:name]}", bundle_inst)
+          # Behavior looks up the aggregate in @bundles. Keep parameter bindings intact.
+          instance_variable_set(:"@#{bd[:name]}", bundle_inst) unless self.class._parameter_defs.key?(bd[:name])
         end
       end
     end

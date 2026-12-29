@@ -67,6 +67,7 @@ start in `packages/circt-rb` and skip the clone commands.
 ```sh
 git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
+git -C circt-host checkout --detach e6acd6da8dae2cae74e3545dae7697e42095d38c
 git clone https://github.com/circtio/circt-runtime.git
 cd circt-rb
 bundle install
@@ -74,6 +75,7 @@ bundle exec circt --help
 ruby test/packages.rb
 ```
 
+The host revision matches CI and supplies the headers for FIRRTL metadata.
 The Gemfile resolves every SDK gem from `gems/`. The test builds the gems
 in strict mode, verifies their installed files and runs each entry point,
 the CLI and the reference interpreter in fresh Ruby processes. Run it with
@@ -113,6 +115,28 @@ circuits use `sim.step(:clk)` or pass `commit: true` on a test vector that
 drives a rising edge. The [counter check](test/conformance.rb) reuses one
 set of vectors on a Ruby component and a saved, reloaded model with an
 empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
+
+## Inspect or supply FIRRTL
+
+In the SDK source checkout, Ruby elaboration emits the complete FIRRTL
+circuit. CIRCT lowers the circuit into verified HW, Comb and Seq MLIR.
+These APIs arrived after the published `0.1.0.pre.1` release.
+
+```ruby
+require 'circt/components'
+
+design = CIRCT.compile(CIRCT::HDL::HalfAdder, frontend: :ruby, fresh: true)
+puts design.firrtl
+puts design.mlir
+replay = CIRCT.compile(design.firrtl, frontend: :firrtl)
+raise 'Hardware changed' unless replay.bytecode == design.bytecode
+```
+
+To compile output from another language, use `require 'circt/core'` and
+`CIRCT.compile(File.read('board.fir'), frontend: :firrtl)`. Existing
+`:mlir` clients can continue sending HW assembly or bytecode. See the
+[FIRRTL guide](https://github.com/circtio/circt-docs/blob/main/docs/circt.md#compile-firrtl)
+for clock, memory and metadata handling.
 
 ## Select packages
 
