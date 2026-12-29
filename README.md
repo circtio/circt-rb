@@ -1,21 +1,35 @@
 # CIRCT Ruby SDK
 
 The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
-backend plugins and a reference simulator. All 17 gems in this repository
-use the development version `0.1.0.pre.1`. The published `circt` verifier
-preview has a smaller API. Use this checkout for the examples below.
-The unrelated `rhdl` package on RubyGems is not required.
+backend plugins and a reference simulator.
+
+## Install from RubyGems
+
+Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.1.0.pre.1)
+installs all 17 SDK gems at `0.1.0.pre.1`. Its `fiddle` dependency can
+require a C compiler, Make and libffi development headers
+(`build-essential libffi-dev` on Debian or Ubuntu).
+
+```sh
+gem install circt --pre
+ruby -rcirct -e 'puts CIRCT::VERSION'
+circt --help
+```
+
+The version check should print `0.1.0.pre.1`. If you installed the earlier
+`0.0.1.pre.1` verifier, the same install command adds the full SDK.
+For a Bundler project, put `gem 'circt', '0.1.0.pre.1'` in your Gemfile
+and run `bundle install`. The unrelated `rhdl` gem is unnecessary.
+
+For just the Ruby interpreter, install [`circt-dsl`](https://rubygems.org/gems/circt-dsl)
+with `gem install circt-dsl --pre`. The [board libraries](https://github.com/circtio/circt-rb-examples)
+are available separately through `gem install circt-examples --pre`.
 
 ## Start with the Ruby interpreter
 
-Ruby 3.1 or newer can run the reference interpreter from this repository
-alone. From the `circt-rb` directory, open an interactive shell.
-
-```sh
-RHDL_MINIMAL_RUNTIME=1 irb -Igems/circt-core/lib -Igems/circt-dsl/lib -rcirct/dsl
-```
-
-Paste the following into the shell, or save it as `inverter.rb`.
+After installing `circt` or `circt-dsl`, open `irb -rcirct/dsl`.
+Paste the following into the shell, or save it as `inverter.rb` and run
+`ruby inverter.rb`. This example needs no external CIRCT tools.
 
 ```ruby
 require 'circt/dsl'
@@ -29,20 +43,22 @@ end
 dut = Inverter.new('inv')
 dut.set_input(:a, 0)
 dut.propagate
-raise unless dut.get_output(:y) == 1
+puts dut.get_output(:y) # 1
 ```
 
-The same simulation runs with RubyGems disabled.
+To run directly from a source checkout with RubyGems disabled, use
+these commands in the `circt-rb` directory. The first opens a shell
+and the second runs the file.
 
 ```sh
+RHDL_MINIMAL_RUNTIME=1 irb -Igems/circt-core/lib -Igems/circt-dsl/lib -rcirct/dsl
 RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Igems/circt-core/lib -Igems/circt-dsl/lib inverter.rb
 ```
 
 ## Set up the SDK
 
-The SDK bundle builds the `fiddle` extension. Install a C compiler, Make
-and libffi headers (`build-essential libffi-dev` on Debian or Ubuntu).
-CI uses Ruby 3.3. Clone these repositories into the same parent directory
+Use this checkout to develop the SDK or run its test suite. CI uses
+Ruby 3.3. Clone these repositories into the same parent directory
 with Git symlinks enabled. If you already have
 [circt-workspace](https://github.com/circtio/circt-workspace) with its submodules,
 start in `packages/circt-rb` and skip the clone commands.
@@ -67,11 +83,15 @@ plain `ruby` after installing the bundle. It needs no CIRCT or Rust toolchain.
 Install the shared-library distribution of
 [firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
 and put its `bin` on PATH. The typed host needs its C API headers and
-libraries and a C++17 compiler. The full workspace also provides
-`bundle exec rake deps:circt` from its root. To use Rust, install stable Rust and run
-`bundle exec circt-native build rust interpreter` once, then start a fresh
-Ruby process. Save the following as `half_adder.rb` and run
-`bundle exec ruby half_adder.rb`.
+libraries and a C++17 compiler. On Linux, include the distribution's `lib`
+directory in `LD_LIBRARY_PATH` if your loader needs it. The full workspace
+also provides `bundle exec rake deps:circt` from its root.
+
+For native simulation with the RubyGems release, install stable Rust and
+Cargo, then run `circt-native build rust interpreter` once. Save the following as
+`half_adder.rb` and run `ruby half_adder.rb` in a fresh process. In a
+Bundler project, prefix both commands with `bundle exec`. The checks
+raise an exception on a wrong sum or carry.
 
 ```ruby
 require 'circt/components'
