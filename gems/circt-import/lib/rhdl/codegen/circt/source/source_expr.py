@@ -10,6 +10,36 @@ def sign_cast(expr):
             and expr.subroutineName in ("$signed", "$unsigned"))
 
 
+def unparenthesized(syntax):
+    while isinstance(syntax, sv.ParenthesizedExpressionSyntax):
+        syntax = syntax.expression
+    return syntax
+
+
+def cast_width(expr, parameters):
+    """Recognize size casts whose width survives a different elaboration."""
+    syntax = unparenthesized(expr.syntax)
+    casts = (sv.CastExpressionSyntax, sv.SignedCastExpressionSyntax)
+    if not isinstance(syntax, casts):
+        return None
+    sign_only = isinstance(syntax, sv.SignedCastExpressionSyntax)
+    # Slang may discard the inner size in W'(8'(a + a)) when W <= 8.
+    # The missing truncation could matter after a parameter override.
+    inner = unparenthesized(syntax.inner if sign_only else syntax.right)
+    if isinstance(inner, casts) and inner != unparenthesized(expr.operand.syntax):
+        return None
+    if sign_only:
+        return expr.type.bitWidth  # No size to recover. The operand determines it.
+    size = unparenthesized(syntax.left)
+    if isinstance(size, sv.IdentifierNameSyntax) and size.identifier.valueText in parameters:
+        return size.identifier.valueText
+    if size.kind.name in ("IntegerLiteralExpression", "IntegerVectorExpression"):
+        return expr.type.bitWidth
+    if isinstance(size, sv.IntegerTypeSyntax) and not size.dimensions:
+        return expr.type.bitWidth
+    return None
+
+
 class Unsupported(ValueError):
     pass
 
@@ -240,8 +270,10 @@ class Expressions:
     def natural_width(self, expr):
         # Slang inserted conversions for this one elaboration. Recover the
         # widths that determine the context at a different parameter value.
-        if isinstance(expr, sv.ConversionExpression) and expr.isImplicit:
-            return self.natural_width(expr.operand)
+        if isinstance(expr, sv.ConversionExpression):
+            if expr.isImplicit or isinstance(unparenthesized(expr.syntax), sv.SignedCastExpressionSyntax):
+                return self.natural_width(expr.operand)
+            return cast_width(expr, self.parameters) or expr.type.bitWidth
         if isinstance(expr, sv.NamedValueExpression) and not isinstance(
                 expr.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol)):
             return self.bits(expr.symbol)
@@ -269,15 +301,20 @@ class Expressions:
         kind = expr.kind.name
         size = expr.type.bitWidth
         width = context or size
-        if self.parameters and context is None and kind_of(expr):
-            # A reduction or a shift count supplies no assignment context.
-            # Re-evaluate its operand width even if the new word is smaller.
-            width = self.natural_width(expr)
+        if self.parameters and kind_of(expr):
+            # A wider sibling sizes the whole expression, even inside a
+            # narrow assignment. Propagate that context before a nested
+            # shift or division can discard high bits. Reductions and
+            # shift counts evaluate their operands independently.
+            natural = self.natural_width(expr)
+            width = natural if context is None else self.common_width(context, natural)
         if kind == "NamedValue":
             sym = expr.symbol
             if sym in self.locals:
                 return self.locals[sym]
-            if isinstance(sym, sv.ParameterSymbol) and sym.name in self.parameters:
+            # A package may export a constant with the same spelling.
+            # Only the actual parameter symbol follows a Ruby override.
+            if self.parameters and isinstance(sym, sv.ParameterSymbol) and sym in self.params:
                 return self.add("parameter", size, sym.name)
             if isinstance(sym, (sv.ParameterSymbol, sv.EnumValueSymbol)):
                 self.unit.require_two_state(expr)
@@ -301,6 +338,16 @@ class Expressions:
             return self.literal(int(constant), width)
         if kind == "Conversion":
             operand = expr.operand
+            if self.parameters and not expr.isImplicit:
+                bits = cast_width(expr, self.parameters)
+                if bits is None:
+                    self.fail(expr, "Unsupported parameterized cast width")
+                if isinstance(unparenthesized(expr.syntax), sv.SignedCastExpressionSyntax):
+                    return self.expr(operand)
+                # A size cast supplies its own assignment context. Extend
+                # arithmetic before evaluation, then truncate wider results
+                # at this boundary, independent of the enclosing expression.
+                return self.resized(self.expr(operand, bits), bits, operand.type.isSigned)
             propagate = context if expr.isImplicit and (
                 kind_of(operand) or isinstance(operand, sv.ConversionExpression) and operand.isImplicit
             ) else None
@@ -314,10 +361,14 @@ class Expressions:
             return self.read_select(expr)
         if kind == "ConditionalOp":
             test = self.condition(expr.conditions)
+            sizing = width if self.parameters else context
+
+            def branch(value):
+                return self.resized(self.expr(value, sizing), width, value.type.isSigned)
+
             if self.number(test) is not None:
-                return self.expr(expr.left if self.number(test) else expr.right, context)
-            return self.mux(test, self.resized(self.expr(expr.left, context), width, expr.left.type.isSigned),
-                            self.resized(self.expr(expr.right, context), width, expr.right.type.isSigned))
+                return branch(expr.left if self.number(test) else expr.right)
+            return self.mux(test, branch(expr.left), branch(expr.right))
         if kind == "BinaryOp":
             return self.binary_expr(expr, width)
         if kind == "UnaryOp":
@@ -384,18 +435,10 @@ class Expressions:
         operator_name = BINARY[op]
         if expr.left.type.isSigned:
             operator_name = SIGNED.get(op, operator_name)
-        sizing = width if not isinstance(width, int) else None
-        if self.parameters:
-            if op in COMPARISONS:
-                operand_size = self.common_width(self.natural_width(expr.left), self.natural_width(expr.right))
-                sizing = operand_size if not isinstance(operand_size, int) else None
-                width = 1
-            elif not sizing or op in ("LogicalShiftRight", "ArithmeticShiftRight", "Divide", "Mod"):
-                # Truncation can be pushed through +, - and * but not
-                # through division or a right shift of a wider expression.
-                effective = self.common_width(width, self.natural_width(expr))
-                if not isinstance(effective, int):
-                    sizing = width = effective
+        sizing = width if self.parameters else None
+        if self.parameters and op in COMPARISONS:
+            sizing = self.common_width(self.natural_width(expr.left), self.natural_width(expr.right))
+            width = 1
         left = self.expr(expr.left, sizing)
         right = self.expr(expr.right, None if "Shift" in op else sizing)
         if sizing:

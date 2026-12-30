@@ -174,6 +174,7 @@ module RHDL
 
           def assignments(header, updates)
             @locals = {}
+            @widths = {}
             @lines << '' << "  #{header} do"
             updates.each do |name, index|
               @target = ident(name).downcase
@@ -191,7 +192,8 @@ module RHDL
 
           def bit_count(width)
             case width
-            when Array then "[#{width.map { |item| bit_count(item) }.join(', ')}].max"
+            when Array
+              @widths[width] ||= bind_local('width', "[#{width.map { |item| bit_count(item) }.join(', ')}].max")
             when String then "param(:#{ident(width)})"
             else width
             end
@@ -208,12 +210,16 @@ module RHDL
 
             # Keep shared paths readable and avoid duplicating large trees in
             # the Ruby parser. This local is an expression, never stored state.
+            @locals[index] = bind_local(@target, code)
+          end
+
+          def bind_local(prefix, code)
             begin
               @temporary += 1
-              key = "_#{@target}_#{@temporary}"
+              key = "_#{prefix}_#{@temporary}"
             end while @declared.include?(key)
             @lines << "    #{key} = #{code}"
-            @locals[index] = key
+            key
           end
 
           # Group exact comparisons on the same selector into the public

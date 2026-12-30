@@ -4,7 +4,7 @@ import re
 import pyslang as sv
 
 from source_control import Processes
-from source_expr import Unsupported, sign_cast
+from source_expr import Unsupported, cast_width, sign_cast
 
 
 def identifier(value):
@@ -53,74 +53,106 @@ class Module(Processes):
             if isinstance(symbol, sv.ParameterSymbol):
                 self.unit.check_constant(symbol)
         self.values = {p.name: numeric(p.value.value) for p in self.params}
+        self.fixed_reason = None
         self.config = self.configuration()
+
+    def fixed(self, code, node):
+        # Record the first failed generator check at its own source span.
+        # An unparameterized module requires no explanation.
+        loc = node.location if hasattr(node, "location") else node.sourceRange.start
+        self.fixed_reason = {"code": code, **self.unit.position(loc)}
+        return "fixed"
 
     def configuration(self):
         # A reusable module must have a source expression for every changing
         # width. Keep generated hierarchies, memories and selected fields fixed.
         if not self.params:
             return "fixed"
-        if any(isinstance(sym, (sv.InstanceSymbol, sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol,
-                                sv.SubroutineSymbol)) for sym in self.symbols):
-            return "fixed"
+        for sym in self.symbols:
+            if isinstance(sym, sv.InstanceSymbol):
+                return self.fixed("child_instance", sym)
+            if isinstance(sym, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
+                return self.fixed("generate", sym)
+            if isinstance(sym, sv.SubroutineSymbol):
+                return self.fixed("subroutine", sym)
         defaults = {}
         for p in self.params:
             if not p.syntax or not p.syntax.initializer:
-                return "fixed"
+                return self.fixed("missing_default", p)
             text = str(p.syntax.initializer.expr).strip().replace("_", "")
             if not re.fullmatch(r"\d+", text):
-                return "fixed"
+                return self.fixed("nondecimal_default", p)
             defaults[identifier(p.name)] = int(text)
         used = set()
         for sym in self.symbols:
             if not isinstance(sym, (sv.VariableSymbol, sv.NetSymbol)):
                 continue
             if sym.type.isUnpackedArray:
-                return "fixed"
+                return self.fixed("unpacked_array", sym)
             dims = self.dimensions(sym)
+            if dims is None:
+                return self.fixed("named_type", sym)
             if not dims or re.fullmatch(r"\[\d+:\d+\]", dims):
                 continue
             param = re.fullmatch(r"\[(\w+)-1:0\]", dims)
             if not param or param[1] not in defaults:
-                return "fixed"
+                return self.fixed("derived_dimension", sym)
             used.add(param[1])
         if not used:
-            return "fixed"
+            return self.fixed("no_width_parameter", self.params[0])
         unsafe = []
 
         def check(node):
-            if isinstance(node, (sv.ElementSelectExpression, sv.ForLoopStatement,
-                                 sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
-                unsafe.append(node)
+            if unsafe:
+                return sv.VisitAction.Skip
+            if isinstance(node, sv.ElementSelectExpression):
+                unsafe.append(("bit_select", node))
+            if isinstance(node, sv.ForLoopStatement):
+                unsafe.append(("loop", node))
+            if isinstance(node, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
+                unsafe.append(("generate", node))
             if isinstance(node, sv.CallExpression) and not sign_cast(node):
-                unsafe.append(node)
+                unsafe.append(("function_call", node))
+            if (isinstance(node, sv.ConversionExpression) and not node.isImplicit
+                    and cast_width(node, defaults) is None):
+                unsafe.append(("derived_cast_width", node))
             if isinstance(node, sv.RangeSelectExpression) and not self.whole_vector(node):
-                unsafe.append(node)
+                unsafe.append(("part_select", node))
             if isinstance(node, sv.ReplicationExpression):
                 if not (isinstance(node.count, sv.NamedValueExpression)
-                        and node.count.symbol.name in defaults and node.concat.type.bitWidth == 1):
-                    unsafe.append(node)
+                        and node.count.symbol in self.params and node.concat.type.bitWidth == 1):
+                    unsafe.append(("replication", node))
             if isinstance(node, sv.ConcatenationExpression):
                 def sized_part(part):
                     if isinstance(part, sv.NamedValueExpression) and self.dimensions(part.symbol):
                         if any(key in self.dimensions(part.symbol) for key in used):
-                            unsafe.append(part)
+                            unsafe.append(("variable_width_concat", part))
                 node.visit(sized_part)
             if isinstance(node, sv.ParameterSymbol) and node.isLocalParam:
-                unsafe.append(node)
+                unsafe.append(("local_parameter", node))
 
         self.instance.body.visit(check)
         if unsafe:
-            return "fixed"
+            return self.fixed(*unsafe[0])
         self.original_defaults = defaults
         # Standalone use of any imported specialization must reproduce
         # its effective interface. Retain the declarations in provenance.
         self.parameters = self.values.copy()
         return "reusable"
 
-    @staticmethod
-    def dimensions(sym):
-        syntax = sym.declaredType.typeSyntax
+    def dimensions(self, sym):
+        # A local alias can carry the parameter even when the variable
+        # declaration has no packed dimensions of its own. Do not bind a
+        # package parameter by spelling, or drop dimensions on the alias.
+        decl = sym.declaredType
+        while isinstance(decl.typeSyntax, sv.NamedTypeSyntax):
+            alias = decl.type
+            if not isinstance(alias, sv.TypeAliasType) or alias not in self.symbols:
+                return None
+            decl = alias.targetType
+        syntax = decl.typeSyntax
+        if isinstance(syntax, (sv.StructUnionTypeSyntax, sv.EnumTypeSyntax)):
+            return None
         return re.sub(r"\s+", "", str(getattr(syntax, "dimensions", "")))
 
     def whole_vector(self, expr):
@@ -513,6 +545,7 @@ class Module(Processes):
         startup = sorted(self.latches | {name for seq in self.sequential for name in seq["assignments"]
                                           if name not in self.initial})
         metadata = {**position, "definition": self.instance.definition.name, "configuration": self.config,
+                    **({"fixed_reason": self.fixed_reason} if self.fixed_reason else {}),
                     **({"declared_defaults": self.original_defaults} if self.parameters else {}),
                     "parameters": self.values, "startup_unknown": startup, "locations": self.positions,
                     "instances": {n: mod for n, mod, _, _ in self.instances},
