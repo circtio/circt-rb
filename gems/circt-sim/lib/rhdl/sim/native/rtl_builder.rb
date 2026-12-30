@@ -31,7 +31,12 @@ module RHDL
           tool = @backend == :verilator ? 'firtool' : 'arcilator'
           compiler = Codegen::CIRCT::Verifier.require_tool!(tool)
           tools[tool] = command(compiler, '--version').strip
-          tools[:verilator] = command('verilator', '--version').strip if @backend == :verilator
+          if @backend == :verilator
+            require 'rhdl/codegen/verilog/toolchain'
+            installation = Codegen::Verilog::Toolchain.check!
+            tools[:verilator] = installation.banner
+            tools[:verilator_root] = installation.root
+          end
           tools[:cxx] = command('c++', '--version').lines.first.strip
           tools[:llc] = command('llc', '--version').lines.first.strip if @backend == :arcilator
           if @backend == :arcilator && unit.hierarchy.size > 1

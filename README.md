@@ -90,6 +90,13 @@ libraries and a C++17 compiler. On Linux, include the distribution's `lib`
 directory in `LD_LIBRARY_PATH` if your loader needs it. The full workspace
 also provides `bundle exec rake deps:circt` from its root.
 
+In this checkout the Verilator backend requires
+[Verilator 5.048](https://github.com/verilator/verilator/releases/tag/v5.048).
+Run `bundle exec rake deps:verilator` at the workspace root or put that release
+on PATH. Leave `VERILATOR_ROOT` unset so the compiler finds its own runtime.
+The backend checks both the compiler and its headers before building or
+reusing compiled RTL. Other backends work without Verilator.
+
 For native simulation with the RubyGems release, install stable Rust and
 Cargo, then run `circt-native build rust interpreter` once. Save the following as
 `half_adder.rb` and run `ruby half_adder.rb` in a fresh process. In a

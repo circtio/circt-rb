@@ -5,6 +5,7 @@ require 'fiddle'
 require 'rbconfig'
 require 'rhdl/codegen/atomic_file'
 require 'rhdl/codegen/build_manifest'
+require_relative '../toolchain'
 
 module RHDL
   module Codegen
@@ -59,24 +60,9 @@ module RHDL
         end
 
         def ensure_backend_available!
-          cmd = case backend
-                when :verilator then 'verilator'
-                else
-                  raise ArgumentError, "Unsupported Verilog simulator backend: #{backend.inspect}"
-                end
-          return if command_available?(cmd)
+          raise ArgumentError, "Unsupported Verilog simulator backend: #{backend.inspect}" unless backend == :verilator
 
-          message = case backend
-                    when :verilator
-                      <<~MSG
-                        Verilator not found in PATH.
-                        Install Verilator:
-                          Ubuntu/Debian: sudo apt-get install verilator
-                          macOS: brew install verilator
-                          Fedora: sudo dnf install verilator
-                      MSG
-                    end
-          raise LoadError, message
+          Toolchain.check!
         end
 
         def prepare_build_dirs!
@@ -98,11 +84,13 @@ module RHDL
         # Keep the receipt outside obj_dir, which a cold Verilator build clears.
         # Dependencies include board headers and any HDL sources read via includes.
         def compile_cached(verilog_files:, wrapper_file:, dependencies:, input_names: {}, **options)
+          install = ensure_backend_available!
           BuildManifest.build(
             path: File.join(build_dir, ".#{sanitize_path_component(library_basename)}.build.json"),
             inputs: [__FILE__, wrapper_file, *verilog_files, *dependencies], input_names: input_names,
-            outputs: [shared_library_path], tools: ['verilator', cxx],
-            options: { backend: backend, top: top_module, prefix: verilator_prefix, cxx: cxx,
+            outputs: [shared_library_path], tools: [cxx],
+            options: { verilator: install.banner, verilator_root: install.root,
+                       backend: backend, top: top_module, prefix: verilator_prefix, cxx: cxx,
                        cflags: cflags, flags: @extra_verilator_flags, threads: threads,
                        x_assign: x_assign, x_initial: x_initial }
           ) do
@@ -111,6 +99,7 @@ module RHDL
         end
 
         def compile_backend(verilog_file: nil, verilog_files: nil, wrapper_file:, log_file: File.join(build_dir, 'build.log'))
+          ensure_backend_available!
           with_build_lock do
             case backend
             when :verilator
