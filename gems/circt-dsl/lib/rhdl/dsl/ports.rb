@@ -56,7 +56,8 @@ module RHDL
           return _port_defs unless _port_defs.any? { |port| port[:aggregate] }
 
           ports = _port_defs.flat_map do |port|
-            next port unless port[:count].is_a?(Symbol)
+            # mruby flattens a bare Hash into [key, value] pairs.
+            next [port] unless port[:count].is_a?(Symbol)
             next [] unless port[:member].zero?
 
             count = resolve_class_width(port[:count], parameters)

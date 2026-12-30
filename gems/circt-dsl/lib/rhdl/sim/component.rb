@@ -115,6 +115,11 @@ module RHDL
         setup_ports
         setup_vecs_from_class_defs
         setup_bundles_from_class_defs
+        # The hierarchy can settle without a clock edge. Publish explicit
+        # power-on values before child inputs or memory ports can sample them.
+        if self.class.respond_to?(:_initial_values)
+          self.class._initial_values.each { |signal, value| out_set(signal, value) }
+        end
         setup_structure_instances
       end
 
