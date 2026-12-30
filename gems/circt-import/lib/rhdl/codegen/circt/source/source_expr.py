@@ -5,6 +5,11 @@ import re
 import pyslang as sv
 
 
+def sign_cast(expr):
+    return (isinstance(expr, sv.CallExpression) and expr.isSystemCall
+            and expr.subroutineName in ("$signed", "$unsigned"))
+
+
 class Unsupported(ValueError):
     pass
 
@@ -240,6 +245,8 @@ class Expressions:
         if isinstance(expr, sv.NamedValueExpression) and not isinstance(
                 expr.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol)):
             return self.bits(expr.symbol)
+        if sign_cast(expr):
+            return self.natural_width(expr.arguments[0])
         if isinstance(expr, sv.UnbasedUnsizedIntegerLiteral):
             return 1
         if isinstance(expr, sv.BinaryExpression):
@@ -348,6 +355,11 @@ class Expressions:
             if count is None or count <= 0:
                 self.fail(expr, "Replication requires a constant positive count")
             return self.add("repeat", size, self.expr(expr.concat), count)
+        if sign_cast(expr):
+            # These casts change signedness only. Slang applies that sign
+            # to the consuming operation. Size the argument independently,
+            # including truncation of arithmetic inside the cast.
+            return self.expr(expr.arguments[0])
         if kind == "Call" and not expr.isSystemCall:
             return self.function(expr)
         self.fail(expr, "Unsupported expression " + kind)
@@ -390,6 +402,14 @@ class Expressions:
             left = self.resized(left, sizing, expr.left.type.isSigned)
             if "Shift" not in op:
                 right = self.resized(right, sizing, expr.right.type.isSigned)
+        if operator_name == "shrs":
+            # DSL signed operators use the left operand's width for both
+            # inputs. A Verilog shift count is independently sized. Extend
+            # the sign before shifting so even a large count survives.
+            bits = self.common_width(width, self.width(right))
+            if bits != width:
+                shifted = self.binary("shrs", bits, self.resized(left, bits, True), right)
+                return self.resized(shifted, width)
         return self.binary(operator_name, width, left, right)
 
 

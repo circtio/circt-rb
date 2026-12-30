@@ -147,17 +147,18 @@ module RHDL
         w.times { |i| yield((val >> i) & 1, i) }
       end
 
-      # Reduction operations
+      # Reductions produce a one-bit expression, including when nested
+      # inside an inversion, concatenation or explicit resize.
       def reduce_or(signal)
         val = resolve_value(signal)
-        val != 0 ? 1 : 0
+        ValueProxy.create(val != 0 ? 1 : 0, 1, self)
       end
 
       def reduce_and(signal)
         w = signal.respond_to?(:width) ? signal.width : 8
         mask = MaskCache.mask(w)
         val = resolve_value(signal)
-        (val & mask) == mask ? 1 : 0
+        ValueProxy.create((val & mask) == mask ? 1 : 0, 1, self)
       end
 
       def reduce_xor(signal)
@@ -167,7 +168,7 @@ module RHDL
           count += val & 1
           val >>= 1
         end
-        count & 1
+        ValueProxy.create(count & 1, 1, self)
       end
 
       # Define a local variable (becomes a wire in synthesis)
