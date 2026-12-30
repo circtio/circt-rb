@@ -243,21 +243,15 @@ module RHDL
 
       def setup_elements
         @count.times do |i|
-          wire_name = "#{@component.name}.#{@name}[#{i}]"
-          wire = Wire.new(wire_name, width: @element_width)
-          @elements << wire
-
-          # Register with component if direction specified
-          port_name = "#{@name}_#{i}".to_sym
-          if @direction == :input
-            @component.inputs[port_name] = wire
-            wire.on_change { |_| @component.propagate }
-          elsif @direction == :output
-            @component.outputs[port_name] = wire
-          else
-            # Internal signal
-            @component.internal_signals[port_name] = wire
-          end
+          port_name = :"#{@name}_#{i}"
+          # Flattened ports already have the same callbacks as scalar pins.
+          @elements << case @direction
+                       when :input then @component.inputs.fetch(port_name)
+                       when :output then @component.outputs.fetch(port_name)
+                       else
+                         wire = Wire.new("#{@component.name}.#{@name}[#{i}]", width: @element_width)
+                         @component.internal_signals[port_name] = wire
+                       end
         end
       end
     end

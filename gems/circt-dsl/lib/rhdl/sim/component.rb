@@ -83,6 +83,12 @@ module RHDL
           @_behavior_block = BehaviorBlockDef.new(block, **options)
         end
 
+        # Sequential blocks can use Component's built-in behavior DSL
+        # without explicitly mixing in DSL::Behavior.
+        def execute_behavior_for_simulation(component)
+          component.execute_behavior
+        end
+
         # Simple value object to hold behavior block definition
         class BehaviorBlockDef
           attr_reader :block, :options
