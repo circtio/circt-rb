@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../dsl/bit_range'
-require_relative 'signed'
+require_relative 'value_proxy'
 
 module RHDL
   module Sim
@@ -173,8 +172,8 @@ module RHDL
 
       # Define a local variable (becomes a wire in synthesis)
       def local(name, expr, width: nil)
-        value = resolve_value(expr)
-        w = width || (value == 0 ? 1 : [value.bit_length, 1].max)
+        value, expression_width = resolve_value_with_width(expr)
+        w = width || [expression_width, 1].max
         masked_value = value & MaskCache.mask(w)
 
         # Store the local and make it accessible
@@ -266,7 +265,7 @@ module RHDL
 
       def resolve_value(sig)
         case sig
-        when SignalProxy, OutputProxy, LocalProxy
+        when SignalProxy, ValueProxy
           sig.value
         when Integer
           sig
@@ -281,7 +280,7 @@ module RHDL
 
       def resolve_value_with_width(sig)
         case sig
-        when SignalProxy, OutputProxy, LocalProxy, ValueProxy
+        when SignalProxy, ValueProxy
           [sig.value, sig.width]
         when Integer
           [sig, sig == 0 ? 1 : sig.bit_length]
@@ -300,160 +299,30 @@ module RHDL
       end
     end
 
-    # Proxy for local variables in simulation
-    class LocalProxy
-      include Signed
-
-      attr_reader :name, :value, :width
+    # A named local and its named slices outlive a single evaluation.
+    # Construct them directly. Only temporary results enter the proxy pool.
+    class LocalProxy < ValueProxy
+      attr_reader :name
 
       def initialize(name, value, width, context)
+        super(value, width, context)
         @name = name
-        @value = value
-        @width = width
-        @context = context
       end
 
-      # Bit selection
-      def [](index)
-        if index.is_a?(Range)
-          index = RHDL::DSL::BitRange.normalize(index)
-          high = [index.begin, index.end].max
-          low = [index.begin, index.end].min
-          slice_width = high - low + 1
-          LocalProxy.new("#{@name}[#{index}]", (@value >> low) & MaskCache.mask(slice_width), slice_width, @context)
-        else
-          LocalProxy.new("#{@name}[#{index}]", (@value >> index) & 1, 1, @context)
-        end
-      end
-
-      # Arithmetic operators
-      def +(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value + other_val, @width + 1, @context)
-      end
-
-      def -(other)
-        ValueProxy.create(@value, @width, @context) - other
-      end
-
-      def *(other)
-        other_val = @context.send(:resolve_value, other)
-        other_width = other.respond_to?(:width) ? other.width : 8
-        LocalProxy.new(nil, @value * other_val, @width + other_width, @context)
-      end
-
-      def /(other)
-        divisor = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, divisor.zero? ? 0 : @value / divisor, @width, @context)
-      end
-
-      def %(other)
-        divisor = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, divisor.zero? ? 0 : @value % divisor, @width, @context)
-      end
-
-      # Bitwise operators
-      def &(other)
-        other_val = @context.send(:resolve_value, other)
-        other_width = other.respond_to?(:width) ? other.width : @width
-        LocalProxy.new(nil, @value & other_val, [@width, other_width].max, @context)
-      end
-
-      def |(other)
-        other_val = @context.send(:resolve_value, other)
-        other_width = other.respond_to?(:width) ? other.width : @width
-        LocalProxy.new(nil, @value | other_val, [@width, other_width].max, @context)
-      end
-
-      def ^(other)
-        other_val = @context.send(:resolve_value, other)
-        other_width = other.respond_to?(:width) ? other.width : @width
-        LocalProxy.new(nil, @value ^ other_val, [@width, other_width].max, @context)
-      end
-
-      def ~
-        LocalProxy.new(nil, (~@value) & MaskCache.mask(@width), @width, @context)
-      end
-
-      # Shift operators
-      def <<(amount)
-        amt = @context.send(:resolve_value, amount)
-        LocalProxy.new(nil, @value << amt, @width, @context)
-      end
-
-      def >>(amount)
-        amt = @context.send(:resolve_value, amount)
-        LocalProxy.new(nil, @value >> amt, @width, @context)
-      end
-
-      # Replication
-      def replicate(times)
-        result = 0
-        times.times do |i|
-          result |= (@value << (i * @width))
-        end
-        LocalProxy.new(nil, result, @width * times, @context)
-      end
-
-      # Concatenation
-      def concat(*others)
-        result = @value & MaskCache.mask(@width)
-        total_width = @width
-        others.each do |other|
-          other_val = @context.send(:resolve_value, other)
-          other_width = other.respond_to?(:width) ? other.width : (other_val == 0 ? 1 : other_val.bit_length)
-          result = (result << other_width) | (other_val & MaskCache.mask(other_width))
-          total_width += other_width
-        end
-        LocalProxy.new(nil, result, total_width, @context)
-      end
-
-      # Comparison operators
-      def ==(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value == other_val ? 1 : 0, 1, @context)
-      end
-
-      def !=(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value != other_val ? 1 : 0, 1, @context)
-      end
-
-      def <(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value < other_val ? 1 : 0, 1, @context)
-      end
-
-      def >(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value > other_val ? 1 : 0, 1, @context)
-      end
-
-      def ule(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value <= other_val ? 1 : 0, 1, @context)
-      end
-
-      def uge(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value >= other_val ? 1 : 0, 1, @context)
-      end
-
-      # Ruby coercion for mixed-type arithmetic (e.g., Integer + LocalProxy)
-      # When Ruby sees `integer + local_proxy`, it calls local_proxy.coerce(integer)
-      # and expects [converted_integer, self] back, then does converted_integer + self
+      # Ruby calls coerce for expressions with an integer on the left.
       def coerce(other)
-        if other.is_a?(Integer)
-          # Convert integer to LocalProxy with appropriate width
-          width = other == 0 ? 1 : [other.bit_length, @width].max
-          [LocalProxy.new(nil, other, width, @context), self]
-        else
-          raise TypeError, "#{self.class} can't be coerced with #{other.class}"
-        end
+        raise TypeError, "#{self.class} can't be coerced with #{other.class}" unless other.is_a?(Integer)
+
+        width = other.zero? ? 1 : [other.bit_length, @width].max
+        [LocalProxy.new(nil, other, width, @context), self]
       end
 
-      def to_i
-        @value
+      private
+
+      def slice_result(index, value, width)
+        return super unless @name
+
+        LocalProxy.new("#{@name}[#{index}]", value, width, @context)
       end
     end
 

@@ -148,9 +148,10 @@ module RHDL
           index = RHDL::DSL::BitRange.normalize(index)
           low, high = [index.begin, index.end].minmax
           slice_width = high - low + 1
-          ValueProxy.create((@value >> low) & MaskCache.mask(slice_width), slice_width, @context)
+          slice_result(index, (@value >> low) & MaskCache.mask(slice_width), slice_width)
         else
-          ValueProxy.create((@value >> resolve(index)) & 1, 1, @context)
+          bit = resolve(index)
+          slice_result(bit, (@value >> bit) & 1, 1)
         end
       end
 
@@ -187,6 +188,10 @@ module RHDL
 
       private
 
+      def slice_result(_index, value, width)
+        ValueProxy.create(value, width, @context)
+      end
+
       def compute(op, other)
         other_val = resolve(other)
         @value.send(op, other_val)
@@ -205,6 +210,10 @@ module RHDL
           other.value
         when Integer
           other
+        when TrueClass
+          1
+        when FalseClass
+          0
         else
           other.respond_to?(:value) ? other.value : other.to_i
         end
