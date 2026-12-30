@@ -1,5 +1,6 @@
 """Module boundaries, source declarations and structural connections."""
 import re
+from functools import cached_property
 
 import pyslang as sv
 
@@ -53,6 +54,7 @@ class Module(Processes):
             if isinstance(symbol, sv.ParameterSymbol):
                 self.unit.check_constant(symbol)
         self.values = {p.name: numeric(p.value.value) for p in self.params}
+        self.word_parameters = {}
         self.fixed_reason = None
         self.config = None
 
@@ -86,28 +88,55 @@ class Module(Processes):
             if not re.fullmatch(r"\d+", text):
                 return self.fixed("nondecimal_default", p)
             defaults[identifier(p.name)] = int(text)
-        used = set()
-        for sym in self.symbols:
-            if not isinstance(sym, (sv.VariableSymbol, sv.NetSymbol)):
-                continue
+        # The same width rules apply to module declarations and block
+        # temporaries, which Slang visits only inside procedural statements.
+        words = {}
+
+        def dimension_issue(sym):
             if sym.type.isUnpackedArray:
-                return self.fixed("unpacked_array", sym)
+                return "unpacked_array"
             dims = self.dimensions(sym)
             if dims is None:
-                return self.fixed("named_type", sym)
+                return "named_type"
             if not dims or re.fullmatch(r"\[\d+:\d+\]", dims):
-                continue
+                return None
             param = re.fullmatch(r"\[(\w+)-1:0\]", dims)
             if not param or param[1] not in defaults:
-                return self.fixed("derived_dimension", sym)
-            used.add(param[1])
-        if not used:
+                return "derived_dimension"
+            words[sym] = param[1]
+            return None
+
+        for sym in self.symbols:
+            if isinstance(sym, (sv.VariableSymbol, sv.NetSymbol)):
+                issue = dimension_issue(sym)
+                if issue:
+                    return self.fixed(issue, sym)
+        if not words:
             return self.fixed("no_width_parameter", self.params[0])
         unsafe = []
+
+        def case_width(part):
+            # Slang sizes the selector and every item together. Both the
+            # value of '1 and exhaustiveness can change on a wider word.
+            # Only inspect the comparisons. Branches can assign sized data.
+            if isinstance(part, sv.NamedValueExpression) and (part.symbol in words or part.symbol in self.params):
+                unsafe.append(("case_width", part))
+            elif (isinstance(part, sv.ConversionExpression) and not part.isImplicit
+                  and isinstance(cast_width(part, defaults), str)):
+                unsafe.append(("case_width", part))
 
         def check(node):
             if unsafe or isinstance(node, sv.InstanceSymbol):
                 return sv.VisitAction.Skip
+            if isinstance(node, sv.VariableDeclStatement):
+                issue = dimension_issue(node.symbol)
+                if issue:
+                    unsafe.append((issue, node.symbol))
+            if isinstance(node, sv.CaseStatement):
+                node.expr.visit(case_width)
+                for item in node.items:
+                    for expr in item.expressions:
+                        expr.visit(case_width)
             if isinstance(node, sv.ElementSelectExpression):
                 unsafe.append(("bit_select", node))
             if isinstance(node, sv.ForLoopStatement):
@@ -127,9 +156,8 @@ class Module(Processes):
                     unsafe.append(("replication", node))
             if isinstance(node, sv.ConcatenationExpression):
                 def sized_part(part):
-                    if isinstance(part, sv.NamedValueExpression) and self.dimensions(part.symbol):
-                        if any(key in self.dimensions(part.symbol) for key in used):
-                            unsafe.append(("variable_width_concat", part))
+                    if isinstance(part, sv.NamedValueExpression) and part.symbol in words:
+                        unsafe.append(("variable_width_concat", part))
                 node.visit(sized_part)
             if isinstance(node, sv.ParameterSymbol) and node.isLocalParam:
                 unsafe.append(("local_parameter", node))
@@ -142,14 +170,47 @@ class Module(Processes):
         for p in self.params:
             syntax = p.declaredType.typeSyntax
             if isinstance(syntax, sv.ImplicitTypeSyntax) and not syntax.dimensions:
+                # A decimal default can inherit a different width or sign
+                # from an override. These affect arithmetic on the value.
+                signed = syntax.signing.kind != sv.TokenKind.UnsignedKeyword
+                if (p.type.bitWidth != 32 or p.type.isSigned != signed) and p.name in self.data_parameters:
+                    return self.fixed("typed_parameter", p)
                 continue
             if not (p.type.isPredefinedInteger and p.type.bitWidth >= 32):
                 return self.fixed("typed_parameter", p)
         self.original_defaults = defaults
         # Standalone use of any imported specialization must reproduce
         # its effective interface. Retain the declarations in provenance.
+        self.word_parameters = words
         self.parameters = self.values.copy()
         return "reusable"
+
+    @cached_property
+    def data_parameters(self):
+        """Find parameters whose types affect data, including forwarded uses."""
+        used = set()
+
+        def read(node):
+            if isinstance(node, sv.InstanceSymbol):
+                return sv.VisitAction.Skip
+            if isinstance(node, sv.ReplicationExpression) and isinstance(node.count, sv.NamedValueExpression):
+                node.concat.visit(read)
+                return sv.VisitAction.Skip
+            if self.whole_vector(node):
+                node.value.visit(read)
+                return sv.VisitAction.Skip
+            if isinstance(node, sv.NamedValueExpression) and node.symbol in self.params:
+                used.add(node.symbol.name)
+
+        self.instance.body.visit(read)
+        for instance, _, child in self.children:
+            for conn in instance.portConnections:
+                if conn.expression is not None:
+                    conn.expression.visit(read)
+            for p in instance.body.parameters:
+                if p.isOverridden and p.initializer is not None and p.name in child.data_parameters:
+                    p.initializer.visit(read)
+        return used
 
     def forwards_width(self, sym, child):
         # Use the actual at this site, not the first instance of a shared
@@ -217,11 +278,7 @@ class Module(Processes):
         return expr.value if self.parameters and self.whole_vector(expr) else expr
 
     def bits(self, sym):
-        if self.parameters:
-            param = re.fullmatch(r"\[(\w+)-1:0\]", self.dimensions(sym))
-            if param:
-                return param[1]
-        return sym.type.bitWidth
+        return self.word_parameters.get(sym, sym.type.bitWidth)
 
     def name(self, sym):
         if sym not in self.names:
@@ -562,9 +619,7 @@ class Module(Processes):
             elif isinstance(sym, sv.NetSymbol) and sym.initializer:
                 name = self.name(sym)
                 self.driver(name, sym)
-                bits = self.widths[name]
-                value = self.expr(sym.initializer, bits if isinstance(bits, str) else None)
-                self.comb[name] = self.resized(value, bits, sym.type.isSigned)
+                self.comb[name] = self.assignment_value(sym.initializer, self.widths[name])
                 self.positions[name] = self.unit.position(sym.location)
             elif isinstance(sym, (sv.PortSymbol, sv.VariableSymbol)) and sym.initializer:
                 # Slang records an ANSI output initializer on the port

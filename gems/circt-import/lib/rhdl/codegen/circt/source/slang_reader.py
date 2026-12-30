@@ -157,9 +157,20 @@ class Translation:
     def visit(self, instance, name):
         if name in self.units:
             # Distinct actual expressions may specialize to the same value.
+            # Moore can also share one module across equal values whose
+            # inherited types give different arithmetic in the source.
+            mod = self.units[name]
+            types = {p.name: p.type for p in mod.params}
             for param in instance.body.parameters:
                 self.check_constant(param)
-            return self.units[name]
+                old = types.get(param.name)
+                if old is None:
+                    continue
+                changed = old.bitWidth != param.type.bitWidth or old.isSigned != param.type.isSigned
+                if changed and param.name in mod.data_parameters:
+                    self.error(instance, f"Conflicting types for {name}.{param.name} in a shared Moore module. "
+                               "Use an explicitly typed parameter.")
+            return mod
         moore = self.req["modules"][name]
         syms = list(members(instance.body, self))
         mod = Module(self, instance, name, syms, moore)

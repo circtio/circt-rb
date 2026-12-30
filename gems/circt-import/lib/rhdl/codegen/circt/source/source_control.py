@@ -25,6 +25,9 @@ class Processes(Expressions):
     def rhs(self, target, expr):
         target = self.whole_target(target)
         size = self.bits(target.symbol) if isinstance(target, sv.NamedValueExpression) else target.type.bitWidth
+        return self.assignment_value(expr, size)
+
+    def assignment_value(self, expr, size):
         value = self.expr(expr, size if self.parameters else None)
         return self.resized(value, size, expr.type.isSigned)
 
@@ -127,9 +130,11 @@ class Processes(Expressions):
         if isinstance(expr, sv.UnaryExpression) and expr.op.name in (
                 "Preincrement", "Postincrement", "Predecrement", "Postdecrement"):
             target = expr.operand
-            width = target.type.bitWidth
+            previous = self.expr(target)
+            # Use the word's symbolic width, not its first elaboration.
+            width = self.width(previous)
             op = "+" if "increment" in expr.op.name else "-"
-            value = self.binary(op, width, self.expr(target), self.literal(1, width))
+            value = self.binary(op, width, previous, self.literal(1, width))
             dest = self.reads
         elif isinstance(expr, sv.AssignmentExpression):
             if expr.timingControl or expr.isCompound:
@@ -237,9 +242,9 @@ class Processes(Expressions):
     def declare_local(self, sym):
         name = self.name(sym)
         self.local_vars.add(name)
-        self.widths[name] = sym.type.bitWidth
+        self.widths[name] = self.bits(sym)
         if sym.initializer:
-            self.reads[name] = self.expr(sym.initializer)
+            self.reads[name] = self.assignment_value(sym.initializer, self.widths[name])
 
     def statement(self, stmt):
         if stmt is None or stmt.kind.name == "Empty":
@@ -256,7 +261,11 @@ class Processes(Expressions):
             self.fork(self.condition(stmt.conditions), lambda: self.statement(stmt.ifTrue),
                       lambda: self.statement(stmt.ifFalse))
         elif kind == "VariableDeclaration":
-            self.declare_local(stmt.symbol)
+            sym = stmt.symbol
+            # A static block initializer runs once, not on each activation.
+            if not self.initializing and sym.initializer and sym.lifetime == sv.VariableLifetime.Static:
+                self.fail(sym, "Static block initializer on " + sym.name + ". Move the declaration to module scope")
+            self.declare_local(sym)
         elif kind == "Case":
             self.case(stmt, self.expr(stmt.expr))
         elif kind == "ForLoop":
