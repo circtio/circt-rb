@@ -19,6 +19,7 @@ module CirctGem
       spec.metadata['allowed_push_host'] = 'https://rubygems.org'
       spec.require_paths = ['lib']
       spec.files = %w[LICENSE README.md] + Dir.glob('lib/**/*.rb', base: dir)
+      spec.files.concat(Dir.glob('lib/**/*.py', base: dir)) if spec.name == 'circt-import'
       spec.files.concat(native_files(dir, native)) if native
       if File.directory?(File.join(dir, 'exe'))
         spec.bindir = 'exe'
@@ -39,7 +40,7 @@ module CirctGem
       # A glob silently yields an empty gem if the sibling checkout or the
       # directory link is missing. Keep this list in sync with Host::SOURCES.
       %w[host.cpp divider.h rewrite.h arc_probes.h arc_presets.h firrtl_attributes.h firrtl_rom.h initializers.h
-         lower_processes.h resolve_signals.h].map do |file|
+         source_view.h lower_processes.h resolve_signals.h].map do |file|
         path = "lib/rhdl/codegen/circt/native/#{file}"
         unless File.file?(File.join(dir, path))
           raise ArgumentError, "Missing #{path}. Check out circt-host beside circt-rb with Git symlinks enabled."

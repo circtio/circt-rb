@@ -14,10 +14,10 @@ module RHDL
         RUBY_DIR = __dir__.freeze
         SOURCE = File.expand_path('native/host.cpp', __dir__)
         SOURCES = [SOURCE, *%w[divider.h rewrite.h arc_probes.h arc_presets.h firrtl_attributes.h firrtl_rom.h
-                              initializers.h lower_processes.h resolve_signals.h].map do |file|
+                              initializers.h lower_processes.h resolve_signals.h source_view.h].map do |file|
           File.expand_path(file, File.join(__dir__, 'native'))
         end].freeze
-        DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore Synth Debug Verif].freeze
+        DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore FIRRTL CHIRRTL Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
         PASS_LIBRARIES = %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms].freeze
         LIBRARIES = (DIALECTS.map { |d| "CIRCTCAPI#{d}" } +
@@ -240,3 +240,5 @@ module RHDL
     end
   end
 end
+
+require_relative 'source_view'

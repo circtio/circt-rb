@@ -26,7 +26,9 @@ module RHDL
             raise ArgumentError, "Duplicate generated component #{name} in #{path}" if sources.key?(name)
 
             sources[name] = [source, path]
-            dependencies[name] = source.scan(/^[ \t]*instance\s+:\w+,\s*([A-Z]\w*)\b(?!:)/).flatten.uniq
+            parent = source[/^[ \t]*class\s+[A-Z]\w*\s*<\s*([A-Z]\w*)\b(?!:)/, 1]
+            instances = source.scan(/^[ \t]*instance\s+:\w+,\s*([A-Z]\w*)\b(?!:)/).flatten
+            dependencies[name] = [parent, *instances].compact.uniq
           end
 
           children = lambda do |name, &visit|
