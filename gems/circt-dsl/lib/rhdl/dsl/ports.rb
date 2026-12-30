@@ -56,7 +56,8 @@ module RHDL
           return _port_defs unless _port_defs.any? { |port| port[:aggregate] }
 
           ports = _port_defs.flat_map do |port|
-            next port unless port[:count].is_a?(Symbol)
+            # mruby flat_map expands any enumerable, including a port Hash.
+            next [port] unless port[:count].is_a?(Symbol)
             next [] unless port[:member].zero?
 
             count = resolve_class_width(port[:count], parameters)
@@ -191,7 +192,10 @@ module RHDL
 
       # A snapshot of the instance bindings, including computed defaults.
       def parameter_values
-        self.class._parameter_defs.to_h { |name, _| [name, instance_variable_get(:"@#{name}")] }
+        # mruby's Hash#to_h ignores the block and would return the defaults.
+        values = {}
+        self.class._parameter_defs.each_key { |name| values[name] = instance_variable_get(:"@#{name}") }
+        values
       end
 
       # Set parameter values from kwargs or use defaults from class definition
