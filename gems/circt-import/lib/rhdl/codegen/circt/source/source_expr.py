@@ -161,6 +161,10 @@ class Expressions:
             # the result type. It must still obey the two-state contract.
             selector, folded = (expr.right, expr.left) if kind == "Simple" else (expr.left, expr.right)
             folded.visit(self.unit.require_two_state)
+            # Keep named bounds in the editable class. Only the low bit is
+            # needed for addressing, but both names are part of the source.
+            if kind == "Simple" and isinstance(folded, sv.NamedValueExpression):
+                self.expr(folded)
             adjust = kind != "Simple" and (kind == "IndexedDown") == down
         index = self.expr(selector)
         bits = max(self.width(index), (bounds.width - count).bit_length())
