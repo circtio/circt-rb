@@ -147,23 +147,37 @@ class Expressions:
         return self.add("cat", width, *items)
 
     def select(self, expr):
-        """Translate source indices, including non-zero and ascending bounds."""
+        """Translate one packed dimension to a bit offset in the flat Ruby word."""
         bounds = expr.value.type.fixedRange
         down = bounds.left >= bounds.right
+        stride = expr.value.type.bitWidth // bounds.width
+        count = expr.type.bitWidth // stride
+        adjust = False
         if isinstance(expr, sv.ElementSelectExpression):
-            index = self.expr(expr.selector)
+            selector = expr.selector
         else:
-            index = self.expr(expr.left)
             kind = expr.selectionKind.name
-            if kind == "Simple":
-                index = self.expr(expr.right)
-            elif (kind == "IndexedDown") == down:
-                delta = self.literal(expr.type.bitWidth - 1, self.width(index))
-                index = self.binary("-" if down else "+", self.width(index), index, delta)
+            # The opposite bound or indexed width is already folded into
+            # the result type. It must still obey the two-state contract.
+            selector, folded = (expr.right, expr.left) if kind == "Simple" else (expr.left, expr.right)
+            folded.visit(self.unit.require_two_state)
+            adjust = kind != "Simple" and (kind == "IndexedDown") == down
+        index = self.expr(selector)
+        bits = max(self.width(index), (bounds.width - count).bit_length())
+        if stride > 1:
+            # A 2-bit lane number needs 5 bits for its byte offset. Leave
+            # room for the base subtraction so invalid indices don't alias.
+            bits = max(bits, bounds.right.bit_length()) + 1 + (stride - 1).bit_length()
+        index = self.resized(index, bits, selector.type.isSigned)
+        if adjust:
+            delta = self.literal(count - 1, bits)
+            index = self.binary("-" if down else "+", bits, index, delta)
         if not down or bounds.right:
-            offset = self.literal(bounds.right, self.width(index))
+            offset = self.literal(bounds.right, bits)
             a, b = (index, offset) if down else (offset, index)
-            index = self.binary("-", self.width(index), a, b)
+            index = self.binary("-", bits, a, b)
+        if stride > 1:
+            index = self.binary("*", bits, index, self.literal(stride, bits))
         return index
 
     def read_select(self, expr):
@@ -244,6 +258,10 @@ class Expressions:
         kind = expr.kind.name
         size = expr.type.bitWidth
         width = context or size
+        if self.parameters and context is None and kind_of(expr):
+            # A reduction or a shift count supplies no assignment context.
+            # Re-evaluate its operand width even if the new word is smaller.
+            width = self.natural_width(expr)
         if kind == "NamedValue":
             sym = expr.symbol
             if sym in self.locals:
@@ -272,8 +290,15 @@ class Expressions:
             return self.literal(int(constant), width)
         if kind == "Conversion":
             operand = expr.operand
-            propagate = context if expr.isImplicit and kind_of(operand) else None
-            return self.resized(self.expr(operand, propagate), width, operand.type.isSigned and expr.type.isSigned)
+            propagate = context if expr.isImplicit and (
+                kind_of(operand) or isinstance(operand, sv.ConversionExpression) and operand.isImplicit
+            ) else None
+            # Assignment converts the sign *after* extending the RHS. A
+            # propagated cast in mixed arithmetic instead makes it unsigned
+            # before extension. Slang can insert both for one assignment.
+            assignment = bool(self.parameters) and expr.conversionKind.name == "Implicit"
+            signed = operand.type.isSigned and (expr.type.isSigned or assignment)
+            return self.resized(self.expr(operand, propagate), width, signed)
         if kind in ("RangeSelect", "ElementSelect"):
             return self.read_select(expr)
         if kind == "ConditionalOp":
@@ -286,7 +311,14 @@ class Expressions:
             return self.binary_expr(expr, width)
         if kind == "UnaryOp":
             op = expr.op.name
-            arg = self.expr(expr.operand, context if op in ("BitwiseNot", "Plus", "Minus") else None)
+            if op in ("BitwiseNot", "Plus", "Minus"):
+                # The operand can have matched the output width at import
+                # time. A parameter override can require an extension here,
+                # before inverting or negating the operand.
+                arg = self.expr(expr.operand, width if self.parameters else None)
+                arg = self.resized(arg, width, expr.operand.type.isSigned)
+            else:
+                arg = self.expr(expr.operand)
             if op == "LogicalNot":
                 return self.negate(self.truth(arg))
             if op == "BitwiseNot":
