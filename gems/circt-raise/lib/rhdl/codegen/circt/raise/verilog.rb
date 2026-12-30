@@ -242,6 +242,24 @@ module RHDL
             "case_expr(#{select}, {\n#{entries.join(",\n")}\n    }, default: #{fallback}, width: #{bits})"
           end
 
+          # Joining individually driven slices can produce hundreds of
+          # operands. Wrap between operands, preserving one flat cat node.
+          def concatenate(args)
+            terms = args.map { |arg| expression(arg) }
+            inline = "cat(#{terms.join(', ')})"
+            return inline if inline.length <= 95
+
+            lines = []
+            terms.each do |term|
+              if lines.empty? || lines.last.length + 2 + term.length > 95
+                lines << term
+              else
+                lines[-1] = "#{lines.last}, #{term}"
+              end
+            end
+            "cat(\n      #{lines.join(",\n      ")}\n    )"
+          end
+
           def operation(op, bits, args)
             first, second, third = args
             case op
@@ -255,7 +273,7 @@ module RHDL
               range = bits == 1 ? second : "#{second + bits - 1}..#{second}"
               "#{expression(first)}[#{range}]"
             when 'mux' then "mux(#{expression(first)}, #{expression(second)}, #{expression(third)})"
-            when 'cat' then "cat(#{args.map { |arg| expression(arg) }.join(', ')})"
+            when 'cat' then concatenate(args)
             when 'repeat'
               count = second.is_a?(String) ? "param(:#{ident(second)})" : second
               "#{expression(first)}.replicate(#{count})"
