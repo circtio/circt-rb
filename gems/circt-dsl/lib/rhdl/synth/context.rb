@@ -202,17 +202,7 @@ module RHDL
       # Case select - generates nested mux chain for synthesis
       # Usage: case_select(op, { 0 => a + b, 1 => a - b }, default: 0)
       def case_select(selector, cases, default: 0)
-        sel = wrap_expr(selector)
-        default_expr = wrap_expr(default)
-
-        # Build nested mux chain: mux(sel == n, case_n, mux(sel == n-1, ...))
-        result = default_expr
-        cases.reverse_each do |value, expr|
-          wrapped = wrap_expr(expr)
-          cond = BinaryOp.new(:==, sel, Literal.new(value, sel.width), 1)
-          result = Mux.new(cond, wrapped, result, [wrapped.width, result.width].max)
-        end
-        result
+        case_expr(selector, cases, default: default, width: nil)
       end
 
       # Case expression helper used by raised imported source. Supports scalar
@@ -220,16 +210,27 @@ module RHDL
       def case_expr(selector, cases, default: 0, width:)
         sel = wrap_expr(selector)
         result = wrap_expr(default)
+        inferred_width = result.width
 
-        cases.to_a.reverse_each do |raw_keys, expr|
+        cases.reverse_each do |raw_keys, expr|
           wrapped = wrap_expr(expr)
+          inferred_width = [inferred_width, wrapped.width].max
           Array(raw_keys).reverse_each do |value|
+            # Labels compare as integers. Truncating them to a literal would
+            # make an unreachable branch alias an unsigned selector value.
+            next if value.negative? || value.bit_length > sel.width
+
             cond = BinaryOp.new(:==, sel, Literal.new(value, sel.width), 1)
-            result = Mux.new(cond, wrapped, result, [wrapped.width, result.width, width].max)
+            result = Mux.new(cond, wrapped, result, width || inferred_width)
           end
         end
 
-        result
+        # Empty or unreachable cases still contribute to the result type.
+        width ||= inferred_width
+        return result if result.width == width
+        return result[width - 1..0] if result.width > width
+
+        cat(lit(0, width: width - result.width), result)
       end
 
       # Memory read expression for use in behavior blocks

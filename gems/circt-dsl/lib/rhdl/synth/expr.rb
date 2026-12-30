@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'rhdl/dsl/bit_range'
 require 'rhdl/dsl/signed'
 
 module RHDL
@@ -116,9 +117,8 @@ module RHDL
       # Bit selection
       def [](index)
         if index.is_a?(Range)
-          high = [index.begin, index.end].max
-          low = [index.begin, index.end].min
-          slice_width = high - low + 1
+          index = RHDL::DSL::BitRange.normalize(index)
+          slice_width = (index.begin - index.end).abs + 1
           cache_key = [:range, index.begin, index.end, slice_width]
           expr_access_cache.fetch(cache_key) do
             expr_access_cache[cache_key] = Slice.new(self, index, slice_width)

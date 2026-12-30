@@ -250,6 +250,8 @@ module RHDL
             node.cases.reverse_each do |keys, branch|
               value = resized(branch, node.width)
               Array(keys).each do |key|
+                next if key.negative? || key.bit_length > node.selector.width
+
                 match = "eq(#{selector}, #{literal(key, node.selector.width)})"
                 result = "mux(#{match}, #{value}, #{result})"
                 result = bind_expr(result) if result.bytesize > MAX_INLINE_BYTES

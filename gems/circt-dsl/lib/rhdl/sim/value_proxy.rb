@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../dsl/bit_range'
 require_relative 'signed'
 
 module RHDL
@@ -142,10 +143,8 @@ module RHDL
       # Bit selection
       def [](index)
         if index.is_a?(Range)
-          # Handle both ascending (0..3) and descending (3..0) ranges
-          # In HDL, bit slices are typically written high..low (e.g., 7..4)
-          high = [index.begin, index.end].max
-          low = [index.begin, index.end].min
+          index = RHDL::DSL::BitRange.normalize(index)
+          low, high = [index.begin, index.end].minmax
           slice_width = high - low + 1
           ValueProxy.create((@value >> low) & MaskCache.mask(slice_width), slice_width, @context)
         else

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative '../dsl/bit_range'
 require_relative 'signed'
 
 module RHDL
@@ -224,25 +225,18 @@ module RHDL
       # Case select - lookup table style case statement
       # Usage: case_select(op, { 0 => a + b, 1 => a - b, 2 => a & b }, default: 0)
       def case_select(selector, cases, default: 0)
-        sel_val = resolve_value(selector)
-        if cases.key?(sel_val)
-          resolve_value(cases[sel_val])
-        else
-          resolve_value(default)
-        end
+        width = resolve_value_with_width(default).last
+        cases.each_value { |expr| width = [width, resolve_value_with_width(expr).last].max }
+        case_expr(selector, cases, default: default, width: width)
       end
 
       # Case expression helper used by raised imported source. Supports grouped
       # keys like { [2, 3] => expr } as well as scalar keys.
       def case_expr(selector, cases, default: 0, width:)
-        sel_val = resolve_value(selector)
-        value =
-          cases.each do |raw_keys, expr|
-            break resolve_value(expr) if Array(raw_keys).include?(sel_val)
-          end
-
-        masked = (value.nil? ? resolve_value(default) : value) & MaskCache.mask(width)
-        LocalProxy.new(nil, masked, width, self)
+        sel_val, sel_width = resolve_value_with_width(selector)
+        sel_val &= MaskCache.mask(sel_width)
+        match = cases.find { |keys, _| keys.is_a?(Array) ? keys.include?(sel_val) : keys == sel_val }
+        lit(resolve_value(match ? match.last : default), width: width)
       end
 
       # Memory read expression - reads from memory array using address expression
@@ -319,6 +313,7 @@ module RHDL
       # Bit selection
       def [](index)
         if index.is_a?(Range)
+          index = RHDL::DSL::BitRange.normalize(index)
           high = [index.begin, index.end].max
           low = [index.begin, index.end].min
           slice_width = high - low + 1

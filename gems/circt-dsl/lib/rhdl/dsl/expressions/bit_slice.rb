@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../bit_range'
+
 module RHDL
   module DSL
     # Bit slice expression
@@ -8,11 +10,12 @@ module RHDL
 
       def initialize(signal, range)
         @signal = signal
-        @range = range
+        @range = BitRange.normalize(range)
       end
 
       def to_verilog
-        "#{signal.to_verilog}[#{range.max}:#{range.min}]"
+        low, high = [range.begin, range.end].minmax
+        "#{signal.to_verilog}[#{high}:#{low}]"
       end
     end
   end

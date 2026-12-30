@@ -45,6 +45,7 @@
 require 'rhdl/support/concern'
 require 'set'
 
+require 'rhdl/dsl/bit_range'
 require 'rhdl/dsl/signed'
 
 module RHDL
@@ -165,9 +166,8 @@ module RHDL
         # Bit selection and slicing
         def [](index)
           if index.is_a?(Range)
-            high = [index.begin, index.end].max
-            low = [index.begin, index.end].min
-            slice_width = high - low + 1
+            index = BitRange.normalize(index)
+            slice_width = (index.begin - index.end).abs + 1
             cache_key = [:range, index.begin, index.end, slice_width]
             expr_access_cache.fetch(cache_key) do
               expr_access_cache[cache_key] = BehaviorSlice.new(self, index, width: slice_width)
@@ -357,11 +357,8 @@ module RHDL
 
         def initialize(base, range, width: nil)
           @base = base
-          @range = range
-          # Handle both ascending (0..7) and descending (7..0) ranges
-          high = [range.begin, range.end].max
-          low = [range.begin, range.end].min
-          super(width: width || (high - low + 1))
+          @range = BitRange.normalize(range)
+          super(width: width || (@range.begin - @range.end).abs + 1)
         end
 
         def to_ir(cache = nil)
