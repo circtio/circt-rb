@@ -135,7 +135,7 @@ raise 'Hardware changed' unless replay.bytecode == design.bytecode
 To compile output from another language, use `require 'circt/core'` and
 `CIRCT.compile(File.read('board.fir'), frontend: :firrtl)`. Existing
 `:mlir` clients can continue sending HW assembly or bytecode. See the
-[FIRRTL guide](https://github.com/circtio/circt-docs/blob/main/docs/circt.md#compile-firrtl)
+[FIRRTL guide](https://github.com/circtio/circt-docs/blob/main/docs/public/reference/compiler.md#compile-firrtl)
 for clock, memory and metadata handling.
 
 ## Select packages
