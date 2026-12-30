@@ -102,4 +102,6 @@ minimal = <<~'RUBY'
 RUBY
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
        paths.join(File::PATH_SEPARATOR), '-e', minimal, exception: true)
+system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
+       paths.join(File::PATH_SEPARATOR), File.join(__dir__, 'vector_ports.rb'), exception: true)
 puts "Loaded #{entries.length} SDK gems independently and ran the tool-free interpreter."
