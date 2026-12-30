@@ -14,7 +14,7 @@ module RHDL
 
         def load(directory, namespace: Module.new)
           root = File.expand_path(directory).freeze
-          files = Dir.glob(File.join(root, '**', '*.rb')).sort
+          files = Dir.glob('**/*.rb', base: root).sort.map { |name| File.join(root, name) }
           raise ArgumentError, "No Ruby HDL files found in #{directory}" if files.empty?
 
           sources = {}
