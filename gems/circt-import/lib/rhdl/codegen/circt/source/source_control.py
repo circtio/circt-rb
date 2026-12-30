@@ -23,8 +23,29 @@ class Processes(Expressions):
     def rhs(self, target, expr):
         target = self.whole_target(target)
         size = self.bits(target.symbol) if isinstance(target, sv.NamedValueExpression) else target.type.bitWidth
-        value = self.expr(expr, size if isinstance(size, str) else None)
+        value = self.expr(expr, size if self.parameters else None)
         return self.resized(value, size, expr.type.isSigned)
+
+    def packed_target(self, target):
+        """Add enclosing packed offsets without spilling into the next lane."""
+        index = self.select(target)
+        base = target.value
+        while isinstance(base, (sv.ElementSelectExpression, sv.RangeSelectExpression)):
+            if base.value.type.isUnpackedArray:
+                self.fail(target, "Partial writes to unpacked array elements are unsupported")
+            outer = self.select(base)
+            total = base.value.type.bitWidth
+            bits = max(self.width(index), self.width(outer), total.bit_length())
+            index = self.resized(index, bits)
+            outer = self.resized(outer, bits)
+            fits = self.binary("ule", 1, index, self.literal(base.type.bitWidth - target.type.bitWidth, bits))
+            valid = self.binary("ule", 1, outer, self.literal(total - base.type.bitWidth, bits))
+            index = self.mux(self.binary("&", 1, fits, valid), self.binary("+", bits, outer, index),
+                             self.literal(total, bits))
+            base = base.value
+        if not isinstance(base, sv.NamedValueExpression):
+            self.fail(target, "Expected a named packed assignment target")
+        return self.name(base.symbol), index
 
     def pieces(self, target, value):
         target = self.whole_target(target)
@@ -38,10 +59,10 @@ class Processes(Expressions):
             name = self.name(target.symbol)
             yield name, 0, self.widths[name], value
         elif isinstance(target, (sv.ElementSelectExpression, sv.RangeSelectExpression)):
-            if not isinstance(target.value, sv.NamedValueExpression):
-                self.fail(target, "Nested part-select assignment")
-            name = self.name(target.value.symbol)
             if target.value.type.isUnpackedArray:
+                if not isinstance(target.value, sv.NamedValueExpression):
+                    self.fail(target, "Nested unpacked array assignment")
+                name = self.name(target.value.symbol)
                 index = self.expr(target.selector)
                 if name in self.memories:
                     self.memory_write(target, name, index, value)
@@ -52,7 +73,7 @@ class Processes(Expressions):
                 item = self.arrays[name][offset]
                 yield item, 0, self.widths[item], value
             else:
-                index = self.select(target)
+                name, index = self.packed_target(target)
                 low = self.number(index)
                 yield name, low if low is not None else ("dynamic", index), target.type.bitWidth, value
         else:
