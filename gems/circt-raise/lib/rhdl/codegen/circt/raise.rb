@@ -88,7 +88,7 @@ module RHDL
 
           modules.each do |mod|
             class_name = camelize(mod.name)
-            sources[mod.name.to_s] = emit_component(mod, class_name, diagnostics, strict: strict)
+            sources[mod.name.to_s] = ComponentEmitter.new(mod).emit(class_name, diagnostics, strict: strict)
           end
 
           append_missing_top_error(modules, diagnostics, top)
@@ -353,6 +353,48 @@ module RHDL
           )
         end
 
+        # Keep the Ruby naming scope local to one component. Typed MLIR views
+        # use dotted instance results such as u.y. The RTL may also have a
+        # real wire called u_y and one called u_y_2. Reserve all of those
+        # spellings before choosing a suffix for an internal signal.
+        class ComponentEmitter
+          include Raise
+
+          def initialize(mod)
+            @mod = mod
+            @aliases = {}
+            ports = mod.ports.map { |port| port.name.to_s }.to_set
+            internal = (mod.nets + mod.regs + mod.memories).map { |item| item.name.to_s }
+            groups = (ports.to_a | internal).group_by { |name| Raise.sanitize_name(name) }
+            reserved = groups.keys.to_set
+            groups.each do |base, group|
+              next if group.one?
+
+              keep = group.find { |name| ports.include?(name) } || (group.include?(base) ? base : group.first)
+              suffix = 1
+              (group - [keep]).each do |name|
+                begin
+                  suffix += 1
+                  label = "#{base}_#{suffix}"
+                end while reserved.include?(label)
+                @aliases[name] = label
+                reserved << label
+              end
+            end
+          end
+
+          def emit(class_name, diagnostics, strict:)
+            emit_component(@mod, class_name, diagnostics, strict: strict)
+          end
+
+          private
+
+          def sanitize_name(name)
+            @aliases.fetch(name.to_s) { super }
+          end
+        end
+        private_constant :ComponentEmitter
+
         def emit_component(mod, class_name, diagnostics, strict: false)
           structure_plan = build_structure_plan(mod, diagnostics)
           memory_plan = build_memory_plan(mod, diagnostics)
@@ -517,10 +559,10 @@ module RHDL
           params.each do |name, value|
             case value
             when Integer
-              lines << "  parameter :#{sanitize_name(name)}, default: #{value}"
+              lines << "  parameter :#{Raise.sanitize_name(name)}, default: #{value}"
               emitted += 1
             when true, false
-              lines << "  parameter :#{sanitize_name(name)}, default: #{value}"
+              lines << "  parameter :#{Raise.sanitize_name(name)}, default: #{value}"
               emitted += 1
             else
               diagnostics << Diagnostic.new(
@@ -955,13 +997,13 @@ module RHDL
 
           Array(mod.instances).each do |inst|
             params = format_instance_params(inst.parameters || {})
-            structure_lines << "  instance :#{sanitize_name(inst.name)}, #{camelize(inst.module_name)}#{params}"
+            structure_lines << "  instance :#{Raise.sanitize_name(inst.name)}, #{camelize(inst.module_name)}#{params}"
           end
 
           Array(mod.instances).each do |inst|
-            inst_name = sanitize_name(inst.name)
+            inst_name = Raise.sanitize_name(inst.name)
             Array(inst.connections).each do |conn|
-              port_name = sanitize_name(conn.port_name)
+              port_name = Raise.sanitize_name(conn.port_name)
               signal = conn.signal
               case conn.direction.to_s
               when 'out'
@@ -1019,7 +1061,7 @@ module RHDL
 
           parts = parameters.map do |k, v|
             next unless v.is_a?(Integer) || v.is_a?(Float) || v == true || v == false
-            "#{sanitize_name(k)}: #{v.inspect}"
+            "#{Raise.sanitize_name(k)}: #{v.inspect}"
           end.compact
           return '' if parts.empty?
 
