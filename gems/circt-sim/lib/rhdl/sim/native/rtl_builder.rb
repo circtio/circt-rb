@@ -34,6 +34,10 @@ module RHDL
           tools[:verilator] = command('verilator', '--version').strip if @backend == :verilator
           tools[:cxx] = command('c++', '--version').lines.first.strip
           tools[:llc] = command('llc', '--version').lines.first.strip if @backend == :arcilator
+          if @backend == :arcilator && unit.hierarchy.size > 1
+            tools[:flatten] = Codegen::CIRCT::Tooling::DEFAULT_ARC_FLATTEN_PIPELINE
+            tools[:circt_opt] = command(Codegen::CIRCT::Verifier.require_tool!('circt-opt'), '--version').strip
+          end
           Model.build(unit, backend: @backend, target: target, cache: cache, tools: tools, debug: debug,
                       file: "model.#{RbConfig::CONFIG['DLEXT']}") do |output, work, _key|
             mlir = File.join(work, 'design.mlir')
@@ -125,6 +129,16 @@ module RHDL
           llvm = File.join(work, 'model.ll')
           object = File.join(work, 'model.o')
           mlir = Codegen::CIRCT::ArcilatorPresets.prepare(mlir, File.join(work, 'packed.mlir'))
+          # Arcilator emits separate evaluation functions for public modules.
+          # Our ABI calls only the top, so include all child logic and state
+          # in that function. Keep the source Design intact for other backends.
+          if unit.hierarchy.size > 1
+            tool = Codegen::CIRCT::Verifier.require_tool!('circt-opt')
+            flat = File.join(work, 'flat.mlir')
+            pipeline = Codegen::CIRCT::Tooling::DEFAULT_ARC_FLATTEN_PIPELINE
+            command(tool, mlir, "--pass-pipeline=#{pipeline}", '-o', flat)
+            mlir = flat
+          end
           reset = async_domain(unit)
           args = reset ? ['--async-resets-as-sync'] : []
           command(*Codegen::CIRCT::Tooling.arcilator_command!(mlir_path: mlir, state_file: state_file,
