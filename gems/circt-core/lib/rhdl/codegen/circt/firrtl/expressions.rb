@@ -18,7 +18,11 @@ module RHDL
             @expr_uses = Hash.new(0).compare_by_identity
             @expr_text = {}.compare_by_identity
             @memory_reads = []
-            @assigns.each_value { |node| walk_expr(node, index: true) }
+            @expr_origins = {}.compare_by_identity
+            @assigns.each do |target, node|
+              walk_expr(node, index: true)
+              @expr_origins[node] = @origins[target] if @origins[target]
+            end
             @processes.each { |process| index_statements(process.statements) }
             @mod.write_ports.each do |write|
               [write.addr, write.data, write.enable].each { |node| walk_expr(node, index: true) }
@@ -55,7 +59,9 @@ module RHDL
                   @memory_reads << value if value.is_a?(IR::MemoryRead)
                 else
                   text = render_expr(value)
-                  text = bind_expr(text) if @expr_uses[value] > 1 || text.bytesize > MAX_INLINE_BYTES
+                  if @expr_uses[value] > 1 || text.bytesize > MAX_INLINE_BYTES
+                    text = bind_expr(value, text)
+                  end
                   @expr_text[value] = text
                 end
                 next
@@ -89,9 +95,12 @@ module RHDL
             end
           end
 
-          def bind_expr(text)
+          def bind_expr(value, text)
             id = fresh('_expr')
-            @lines << "    node #{id} = #{text}"
+            # Lowering retains the node's location when a long expression
+            # moves out of its connect. A shared value has no single owner.
+            origin = @expr_origins[value] if @expr_uses[value] == 1
+            @lines << "    node #{id} = #{text}#{loc(origin)}"
             id
           end
 
@@ -254,7 +263,7 @@ module RHDL
 
                 match = "eq(#{selector}, #{literal(key, node.selector.width)})"
                 result = "mux(#{match}, #{value}, #{result})"
-                result = bind_expr(result) if result.bytesize > MAX_INLINE_BYTES
+                result = bind_expr(node, result) if result.bytesize > MAX_INLINE_BYTES
               end
             end
             result
