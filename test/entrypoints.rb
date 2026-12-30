@@ -68,6 +68,16 @@ entries.each do |entry, constant|
       require 'fiddle'
       version = Gem.loaded_specs.fetch('fiddle').version.to_s
       abort "Activated Fiddle #{version} but loaded #{Fiddle::VERSION}" unless Fiddle::VERSION == version
+    elsif entry == 'circt/sim/verilator'
+      tool = RHDL::Codegen::Verilog::Toolchain
+      abort 'Wrong Verilator pin' unless tool.compatible?('Verilator 5.048 2026-04-26')
+      abort 'Accepted a different release' if tool.compatible?('Verilator 5.048-devel')
+      begin
+        tool.check!
+        abort 'Missing Verilator went undetected'
+      rescue LoadError => e
+        raise unless e.message.include?(tool::VERSION)
+      end
     elsif entry == 'circt'
       require 'rhdl'
       require 'rhdl/cli'
