@@ -236,7 +236,10 @@ module RHDL
         sel_val, sel_width = resolve_value_with_width(selector)
         sel_val &= MaskCache.mask(sel_width)
         match = cases.find { |keys, _| keys.is_a?(Array) ? keys.include?(sel_val) : keys == sel_val }
-        lit(resolve_value(match ? match.last : default), width: width)
+        # Wrap a narrow branch before zero extension. The result is an
+        # expression, so chained operations must use normal operand widths.
+        value, branch_width = resolve_value_with_width(match ? match.last : default)
+        ValueProxy.create(value & MaskCache.mask([branch_width, width].min), width, self)
       end
 
       # Memory read expression - reads from memory array using address expression
@@ -330,8 +333,7 @@ module RHDL
       end
 
       def -(other)
-        other_val = @context.send(:resolve_value, other)
-        LocalProxy.new(nil, @value - other_val, @width, @context)
+        ValueProxy.create(@value, @width, @context) - other
       end
 
       def *(other)

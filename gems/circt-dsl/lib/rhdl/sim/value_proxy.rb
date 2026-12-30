@@ -34,7 +34,9 @@ module RHDL
       end
 
       def -(other)
-        ValueProxy.create(compute(:-, other), result_width(other), @context)
+        # An underflow wraps at the operand width before any later widening.
+        width = result_width(other)
+        ValueProxy.create(compute_masked(:-, other, width), width, @context)
       end
 
       def *(other)
@@ -148,7 +150,7 @@ module RHDL
           slice_width = high - low + 1
           ValueProxy.create((@value >> low) & MaskCache.mask(slice_width), slice_width, @context)
         else
-          ValueProxy.create((@value >> index) & 1, 1, @context)
+          ValueProxy.create((@value >> resolve(index)) & 1, 1, @context)
         end
       end
 
