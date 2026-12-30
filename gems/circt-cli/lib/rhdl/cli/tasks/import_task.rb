@@ -29,6 +29,13 @@ module RHDL
           require 'circt/cli'
 
           mode = options[:mode]&.to_sym
+          if mode == :firrtl || options[:source_aware]
+            return import_source(mode)
+          end
+          if source_options?
+            raise ArgumentError, '--include-dir, --define and --parameter require --mode verilog --source-aware'
+          end
+
           case mode
           when :verilog
             import_verilog
@@ -37,11 +44,82 @@ module RHDL
           when :circt
             import_circt_mlir
           else
-            raise ArgumentError, "Unknown import mode: #{mode.inspect}. Expected :verilog, :mixed, or :circt"
+            raise ArgumentError, "Unknown import mode: #{mode.inspect}. Expected :verilog, :firrtl, :mixed, or :circt"
           end
         end
 
         private
+
+        def source_options?
+          %i[include_dirs defines parameters].any? { |key| options[key]&.any? }
+        end
+
+        def validate_source_options!(mode)
+          unless %i[verilog firrtl].include?(mode)
+            raise ArgumentError, '--source-aware requires --mode verilog or firrtl'
+          end
+          if mode == :verilog && options[:top].to_s.strip.empty?
+            raise ArgumentError, '--top is required for source-aware Verilog'
+          end
+          if mode == :firrtl && source_options?
+            raise ArgumentError, 'FIRRTL is already elaborated. Remove --include-dir, --define and --parameter.'
+          end
+          unless Array(options[:tool_args]).empty?
+            raise ArgumentError, '--tool-arg is unavailable for source imports'
+          end
+          raise ArgumentError, '--manifest requires --mode mixed' if options[:manifest]
+          raise ArgumentError, '--extern is unavailable for source imports' if Array(options[:extern_modules]).any?
+          if options[:mlir_out] && (mode != :firrtl || raise_to_dsl?)
+            raise ArgumentError, 'Use --mode firrtl --no-raise or ordinary Verilog import with --mlir-out'
+          end
+        end
+
+        def import_source(mode)
+          validate_source_options!(mode)
+          input = fetch_input_path
+          out_dir = fetch_out_dir
+          ensure_dir(out_dir)
+          if mode == :firrtl && !raise_to_dsl?
+            design = ::CIRCT.compile(File.read(input), frontend: :firrtl, top: options[:top])
+            path = options[:mlir_out] || File.join(out_dir, "#{File.basename(input, File.extname(input))}.core.mlir")
+            write_source_artifact(path, input, design.mlir)
+            puts "Wrote CIRCT MLIR: #{path}"
+            return
+          end
+
+          args = mode == :verilog ? options.slice(:include_dirs, :defines, :parameters) : {}
+          report = ::CIRCT::Import.from_source(input, frontend: mode, top: options[:top], **args)
+          strict = options.fetch(:strict, true)
+          if report.success? && raise_to_dsl?
+            result = ::CIRCT::Raise.to_dsl(report, out_dir: out_dir, strict: strict, format: format_output?)
+          end
+
+          # A source report describes the original declarations. Re-parsing
+          # lowered HW here would lose the binding and source-location data.
+          raised = Array(result&.files_written).sort
+          extra = Array(result&.diagnostics) - report.diagnostics
+          emit_diagnostics(report.diagnostics + extra)
+          success = report.success? && (!raise_to_dsl? || result.success?)
+          payload = {
+            success: success, strict: strict, top: report.top, source_import: report.metadata,
+            module_count: report.metadata.fetch('modules', {}).length, raised_files: raised,
+            import_diagnostics: report.diagnostics.map { |d| diagnostic_to_hash(d) },
+            raise_diagnostics: extra.map { |d| diagnostic_to_hash(d) }
+          }
+          path = options[:report] || File.join(out_dir, 'import_report.json')
+          write_source_artifact(path, input, JSON.pretty_generate(payload))
+          puts "Wrote import report: #{path}"
+          raise ArgumentError, "Source import failed. See #{path}" unless success
+
+          puts "Raised #{raised.size} Ruby file(s) in #{out_dir}" if raise_to_dsl?
+        end
+
+        def write_source_artifact(path, input, contents)
+          raise ArgumentError, "Output would overwrite source file #{input}" if File.identical?(path, input)
+
+          ensure_dir(File.dirname(path))
+          RHDL::Codegen::AtomicFile.write(path) { |file| file.write(contents) }
+        end
 
         def import_verilog
           input = fetch_input_path

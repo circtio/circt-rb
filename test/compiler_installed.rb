@@ -32,6 +32,28 @@ report = CIRCT::Import.from_mlir(compiled.bytecode, top: 'tiny', strict: true)
 raise 'Typed import failed' unless report.success? && report.modules.map(&:name) == ['tiny']
 
 require 'circt/raise'
+
+# Check that source readers survive a real gem install. The Verilog path
+# additionally uses the optional, pinned Python environment in CI.
+sources = { 'External' => CIRCT::Import.from_firrtl(firrtl) }
+if ENV['CIRCT_SLANG_PYTHON']
+  sources['tiny'] = CIRCT::Import.from_source('tiny.sv', frontend: :systemverilog, top: 'tiny')
+end
+sources.each do |name, source|
+  fresh = CIRCT::Raise.to_components(source, top: name, strict: true)
+  raise fresh.diagnostics.map(&:message).join("\n") unless fresh.success?
+
+  cell = fresh.components.fetch(name)
+  example = cell.new
+  example.set_input(:a, 0xc3)
+  example.set_input(:b, 0x3c)
+  example.propagate
+  raise "Wrong editable #{name} result" unless example.get_output(:y) == 0xff
+
+  design = cell.to_circt_design(top_name: name, fresh: true)
+  raise "Unexpected replay of #{name}" unless design.source_map.values.uniq == [:generated]
+end
+
 raised = CIRCT::Raise.to_components(compiled.mlir, top: 'tiny', strict: true)
 raise 'Could not raise verified MLIR' unless raised.success?
 

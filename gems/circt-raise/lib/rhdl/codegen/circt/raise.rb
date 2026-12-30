@@ -68,6 +68,10 @@ module RHDL
         # Raise CIRCT nodes/MLIR into in-memory Ruby DSL source strings.
         # Returns {module_name => ruby_source}.
         def to_sources(nodes_or_mlir, top: nil, strict: false)
+          if defined?(Source::Report) && nodes_or_mlir.is_a?(Source::Report)
+            return from_source_report(nodes_or_mlir, top)
+          end
+
           modules, diagnostics = resolve_modules_and_diagnostics(nodes_or_mlir, top: top, strict: strict)
           sources = {}
 
@@ -90,6 +94,24 @@ module RHDL
           append_missing_top_error(modules, diagnostics, top)
           SourceResult.new(sources: sources, diagnostics: diagnostics, modules: modules)
         end
+
+        def from_source_report(report, top)
+          sources = report.sources
+          diagnostics = report.diagnostics.dup
+          if top && report.top != top.to_s
+            diagnostics << Diagnostic.new(severity: :error, op: 'raise.top',
+                                          message: "Expected source top #{report.top}, got #{top}")
+          end
+          sources.keys.group_by { |name| camelize(name) }.each do |target, names|
+            next if names.one?
+
+            diagnostics << Diagnostic.new(severity: :error, op: 'raise.name',
+                                          message: "#{names.join(', ')} map to the same Ruby class #{target}")
+          end
+          sources = {} if diagnostics.any? { |d| d.severity.to_s == 'error' }
+          SourceResult.new(sources: sources, diagnostics: diagnostics)
+        end
+        private_class_method :from_source_report
 
         def name_conflicts(definitions, scope, diagnostics)
           collisions = definitions.group_by { |item| yield(item.name) }.select { |_name, group| group.length > 1 }
@@ -171,7 +193,12 @@ module RHDL
 
               begin
                 namespace.send(:remove_const, class_name) if namespace.const_defined?(class_name, false)
-                namespace.module_eval(ruby, "(circt_raise/#{module_name}.rb)", 1)
+                path = if defined?(Source::Report) && source.is_a?(Source::Report)
+                         "circt_raise/#{underscore(module_name)}.rb"
+                       else
+                         "(circt_raise/#{module_name}.rb)"
+                       end
+                namespace.module_eval(ruby, path, 1)
                 unless namespace.const_defined?(class_name, false)
                   diagnostics << Diagnostic.new(
                     severity: :error,

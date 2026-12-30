@@ -138,6 +138,36 @@ To compile output from another language, use `require 'circt/core'` and
 [FIRRTL guide](https://github.com/circtio/circt-docs/blob/main/docs/public/reference/compiler.md#compile-firrtl)
 for clock, memory and metadata handling.
 
+## Import editable Ruby
+
+The SDK checkout can raise Verilog, SystemVerilog, FIRRTL and CHIRRTL into
+Ruby. Use the pinned compiler tools. Source-aware Verilog also needs the
+Python binding for Slang.
+
+```sh
+python3 -m venv .venv-circt
+.venv-circt/bin/python -m pip install pyslang==10.0.0
+export CIRCT_SLANG_PYTHON="$PWD/.venv-circt/bin/python"
+bundle exec circt import --mode verilog --source-aware --input Echo.sv --top Echo --out build/echo
+```
+
+For elaborated FIRRTL, use `bundle exec circt import --mode firrtl --input Top.fir --out build/top`.
+This route works without Python. It labels each generated module as a fixed
+configuration. Both routes write Ruby and `import_report.json`.
+
+```ruby
+require 'circt/import'
+require 'circt/raise'
+
+report = CIRCT::Import.from_source('Top.fir', frontend: :firrtl)
+abort report.diagnostics.map(&:message).join("\n") unless report.success?
+files = CIRCT::Raise.to_dsl(report, out_dir: 'build/top', strict: true)
+abort files.diagnostics.map(&:message).join("\n") unless files.success?
+```
+
+The [source import guide](https://github.com/circtio/circt-docs/blob/main/docs/public/reference/import.md#generate-ruby-from-source)
+includes `Echo.sv`, the parameter API and an in-memory FIRRTL example.
+
 ## Select packages
 
 `require 'circt'` loads the SDK, including the built-in simulator adapters.
@@ -148,8 +178,8 @@ A focused require loads only its dependencies. Example machines live in
 | --- | --- | --- |
 | [circt](gems/circt) | `circt` | SDK umbrella and `rhdl` compatibility |
 | [circt-core](gems/circt-core) | `circt/core` | Compiler, design, verifier and host |
-| [circt-import](gems/circt-import) | `circt/import` | Typed import reports, VHDL and mixed sources |
-| [circt-raise](gems/circt-raise) | `circt/raise` | MLIR to editable Ruby components |
+| [circt-import](gems/circt-import) | `circt/import` | Source and MLIR import reports, VHDL and mixed sources |
+| [circt-raise](gems/circt-raise) | `circt/raise` | Source reports and MLIR to editable Ruby components |
 | [circt-synth](gems/circt-synth) | `circt/synth` | Gate lowering |
 | [circt-dsl](gems/circt-dsl) | `circt/dsl` | Ruby hardware classes and pure interpreter |
 | [circt-components](gems/circt-components) | `circt/components` | Component library |

@@ -1,0 +1,486 @@
+"""Module boundaries, source declarations and structural connections."""
+import re
+
+import pyslang as sv
+
+from source_control import Processes
+from source_expr import Unsupported
+
+
+def identifier(value):
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", value):
+        raise Unsupported("Unsupported identifier " + repr(value))
+    return value
+
+
+def numeric(value):
+    if not isinstance(value, sv.SVInt) or value.hasUnknown:
+        raise Unsupported("Expected an integral two-state parameter")
+    return int(value)
+
+
+class Module(Processes):
+    def __init__(self, translation, instance, name, syms, moore):
+        super().__init__()
+        self.unit = translation
+        self.fail = translation.error
+        self.instance = instance
+        self.module = identifier(name)
+        self.symbols = syms
+        self.moore = moore
+        self.ports = []
+        self.bindings = {}
+        self.unused = {}
+        self.memory_initial = {}
+        self.inverted = {}
+        self.children = []
+        self.wires = {}
+        self.arrays = {}
+        self.memories = {}
+        self.initial = {}
+        self.comb = {}
+        self.sequential = []
+        self.writes = []
+        self.instances = []
+        self.drivers = {}
+        self.fragments = {}
+        self.positions = {}
+        self.names = {}
+        self.reserved = set()
+        self.params = [p for p in instance.body.parameters if not p.isLocalParam]
+        self.values = {p.name: numeric(p.value.value) for p in self.params}
+        self.config = self.configuration()
+
+    def configuration(self):
+        # A reusable module must have a source expression for every changing
+        # width. Keep generated hierarchies, memories and selected fields fixed.
+        if not self.params:
+            return "fixed"
+        if any(isinstance(sym, (sv.InstanceSymbol, sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol,
+                                sv.SubroutineSymbol)) for sym in self.symbols):
+            return "fixed"
+        defaults = {}
+        for p in self.params:
+            if not p.syntax or not p.syntax.initializer:
+                return "fixed"
+            text = str(p.syntax.initializer.expr).strip().replace("_", "")
+            if not re.fullmatch(r"\d+", text):
+                return "fixed"
+            defaults[identifier(p.name)] = int(text)
+        used = set()
+        for sym in self.symbols:
+            if not isinstance(sym, (sv.VariableSymbol, sv.NetSymbol)):
+                continue
+            if sym.type.isUnpackedArray:
+                return "fixed"
+            dims = self.dimensions(sym)
+            if not dims or re.fullmatch(r"\[\d+:\d+\]", dims):
+                continue
+            param = re.fullmatch(r"\[(\w+)-1:0\]", dims)
+            if not param or param[1] not in defaults:
+                return "fixed"
+            used.add(param[1])
+        if not used:
+            return "fixed"
+        unsafe = []
+
+        def check(node):
+            if isinstance(node, (sv.ElementSelectExpression, sv.ForLoopStatement, sv.CallExpression,
+                                 sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
+                unsafe.append(node)
+            if isinstance(node, sv.RangeSelectExpression) and not self.whole_vector(node):
+                unsafe.append(node)
+            if isinstance(node, sv.ReplicationExpression):
+                if not (isinstance(node.count, sv.NamedValueExpression)
+                        and node.count.symbol.name in defaults and node.concat.type.bitWidth == 1):
+                    unsafe.append(node)
+            if isinstance(node, sv.ConcatenationExpression):
+                def sized_part(part):
+                    if isinstance(part, sv.NamedValueExpression) and self.dimensions(part.symbol):
+                        if any(key in self.dimensions(part.symbol) for key in used):
+                            unsafe.append(part)
+                node.visit(sized_part)
+            if isinstance(node, sv.ParameterSymbol) and node.isLocalParam:
+                unsafe.append(node)
+
+        self.instance.body.visit(check)
+        if unsafe:
+            return "fixed"
+        self.original_defaults = defaults
+        # Standalone use of any imported specialization must reproduce
+        # its effective interface. Retain the declarations in provenance.
+        self.parameters = self.values.copy()
+        return "reusable"
+
+    @staticmethod
+    def dimensions(sym):
+        syntax = sym.declaredType.typeSyntax
+        return re.sub(r"\s+", "", str(getattr(syntax, "dimensions", "")))
+
+    def whole_vector(self, expr):
+        if not isinstance(expr, sv.RangeSelectExpression) or expr.selectionKind.name != "Simple":
+            return False
+        if not isinstance(expr.value, sv.NamedValueExpression):
+            return False
+        dims = self.dimensions(expr.value.symbol)
+        selection = re.sub(r"\s+", "", f"[{expr.left.syntax}:{expr.right.syntax}]")
+        return dims == selection and re.fullmatch(r"\[\w+-1:0\]", dims) is not None
+
+    def whole_target(self, expr):
+        return expr.value if self.parameters and self.whole_vector(expr) else expr
+
+    def bits(self, sym):
+        if self.parameters:
+            param = re.fullmatch(r"\[(\w+)-1:0\]", self.dimensions(sym))
+            if param:
+                return param[1]
+        return sym.type.bitWidth
+
+    def name(self, sym):
+        if sym not in self.names:
+            prefix = self.instance.hierarchicalPath + "."
+            full = sym.hierarchicalPath
+            if not full.startswith(prefix):
+                self.fail(sym, "Unsupported cross-module reference " + full)
+            name = re.sub(r"\[(\d+)\]", r"_\1", full[len(prefix):]).replace(".", "_")
+            identifier(name)
+            if name in self.reserved:
+                self.fail(sym, "Two source declarations share the target name " + name)
+            self.names[sym] = name
+            self.reserved.add(name)
+        return self.names[sym]
+
+    def port(self, sym, port):
+        if port["direction"] not in ("in", "out") or not sym.internalSymbol:
+            self.fail(sym, "Only named input and output ports are supported")
+        name = self.name(sym.internalSymbol)
+        if name != sym.name:
+            self.fail(sym, "Port aliases require an explicit connection")
+        width = self.bits(sym.internalSymbol)
+        self.widths[name] = width
+        self.ports.append((port["direction"], name, width, sym.type.isSigned))
+
+    def wire(self, name, width):
+        self.widths[name] = width
+        self.wires[name] = width
+
+    def bridge(self, base, bits):
+        name = base
+        serial = 1
+        while name in self.reserved:
+            serial += 1
+            name = f"{base}_{serial}"
+        self.reserved.add(name)
+        self.wire(name, bits)
+        return name
+
+    def indexed_writes(self):
+        # A small array can be a bank of wires connecting child instances.
+        # Only a procedural write through an index needs a memory write port.
+        result = set()
+        induction = set()
+
+        def visit(node):
+            if isinstance(node, sv.ForLoopStatement):
+                induction.update(node.loopVars)
+                for init in node.initializers:
+                    if isinstance(init, sv.AssignmentExpression) and isinstance(init.left, sv.NamedValueExpression):
+                        induction.add(init.left.symbol)
+            if not isinstance(node, sv.AssignmentExpression) or not isinstance(node.left, sv.ElementSelectExpression):
+                return
+            target = node.left
+            if (not isinstance(target.value, sv.NamedValueExpression) or not target.value.type.isUnpackedArray
+                    or target.selector.constant is not None):
+                return
+
+            # Loop counters become constants on unrolling. Leaving these
+            # banks split preserves per-word assignment order, e.g. LRU ways.
+            def variable(expr):
+                if (isinstance(expr, sv.NamedValueExpression) and expr.symbol not in induction and
+                        not isinstance(expr.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol))):
+                    result.add(target.value.symbol)
+            target.selector.visit(variable)
+
+        if any(isinstance(sym, sv.VariableSymbol) and sym.type.isUnpackedArray and sym.type.fixedRange.width <= 8
+               for sym in self.symbols):
+            for sym in self.symbols:
+                if isinstance(sym, sv.ProceduralBlockSymbol):
+                    induction.clear()
+                    sym.body.visit(visit)
+        return result
+
+    def declare(self, sym, indexed_writes):
+        name = self.name(sym)
+        if sym.type.isUnpackedArray:
+            bounds = sym.type.fixedRange
+            if min(bounds.left, bounds.right) != 0 or not sym.type.elementType.isIntegral:
+                self.fail(sym, "Expected a zero-based array of integral words")
+            width = sym.type.elementType.bitWidth
+            if bounds.width <= 8 and sym not in indexed_writes:
+                self.arrays[name] = [self.bridge(f"{name}_{i}", width) for i in range(bounds.width)]
+            else:
+                self.memories[name] = (bounds.width, width)
+        elif name not in self.widths:
+            if not sym.type.isIntegral:
+                self.fail(sym, "Non-integral type " + str(sym.type))
+            self.wire(name, self.bits(sym))
+
+    def array_read(self, expr):
+        name = self.name(expr.value.symbol)
+        index = self.expr(expr.selector)
+        if name in self.memories:
+            return self.add("read", self.memories[name][1], name, index)
+        items = self.arrays[name]
+        selector = self.number(index)
+        if selector is not None:
+            return self.ref(items[selector])
+        value = self.ref(items[0])
+        for i, item in enumerate(items[1:], 1):
+            test = self.binary("==", 1, index, self.literal(i, self.width(index)))
+            value = self.mux(test, self.ref(item), value)
+        return value
+
+    def bind(self, sym, ident, child):
+        ident = identifier(ident.replace(".", "_"))
+        links = []
+        for connection in sym.portConnections:
+            port = connection.port
+            expr = connection.expression
+            incoming = port.direction.name == "In"
+            bits = port.type.bitWidth
+            if expr is None and not incoming:
+                continue
+            if incoming:
+                if expr is None:
+                    key = f"{sym.definition.name}.{port.name}"
+                    level = self.unit.req.get("bindings", {}).get(key)
+                    if level is None:
+                        self.fail(sym, f"Open input {ident}.{port.name} needs an explicit two-state binding for {key}")
+                    if not 0 <= level < (1 << bits):
+                        self.fail(sym, f"Binding {key} does not fit in {bits} bits")
+                    self.bindings[f"{ident}.{port.name}"] = level
+                    value = self.literal(level, bits)
+                else:
+                    value = self.expr(expr)
+                if self.nodes[value][0] == "signal":
+                    wire = self.nodes[value][2]
+                else:
+                    wire = self.bridge(f"{ident}_{port.name}", bits)
+                    self.comb[wire] = self.resized(value, bits, port.type.isSigned)
+            else:
+                if not isinstance(expr, sv.AssignmentExpression):
+                    self.fail(expr, "Expected an assignable output port connection")
+                target = expr.left
+                if isinstance(target, sv.NamedValueExpression) and target.type.bitWidth == bits:
+                    wire = self.name(target.symbol)
+                    self.driver(wire, expr)
+                else:
+                    wire = self.bridge(f"{ident}_{port.name}", bits)
+                    self.driver(wire, expr)
+                    value = self.resized(self.ref(wire), target.type.bitWidth, port.type.isSigned)
+                    self.continuous(target, value)
+            links.append(("in" if incoming else "out", port.name, wire))
+        overrides = child.values if child.parameters else {}
+        self.instances.append((ident, child.module, overrides, links))
+
+    def driver(self, name, node):
+        if name in self.drivers:
+            self.fail(node, "Multiple drivers for " + name)
+        self.drivers[name] = node
+
+    def continuous(self, target, value):
+        for name, low, width, fragment in self.pieces(target, value):
+            bits = self.widths[name]
+            if low == 0 and width == bits:
+                self.driver(name, target)
+                self.comb[name] = fragment
+            else:
+                self.fragments.setdefault(name, []).append((low, width, fragment, target))
+            self.positions[name] = self.unit.position(target.sourceRange.start)
+
+    def consumed(self):
+        """Find actual read bits before joining net fragments left open in RTL."""
+        masks = {p: -1 for direction, p, *_ in self.ports if direction == "out"}
+        masks.update({wire: -1 for _, _, _, links in self.instances for d, _, wire in links if d == "in"})
+        roots = list(self.comb.values())
+        for seq in self.sequential:
+            roots.extend(seq["assignments"].values())
+            masks[seq["clock"]] = -1
+            if "reset" in seq:
+                masks[seq["reset"]] = -1
+        for _, *pins in self.writes:
+            masks.update({pin: -1 for pin in pins})
+        roots.extend(value for entries in self.fragments.values() for _, _, value, _ in entries)
+        visited = set()
+        while roots:
+            key = roots.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            op, width, *args = self.nodes[key]
+            if op == "signal":
+                masks[args[0]] = -1
+            elif op == "part" and self.nodes[args[0]][0] == "signal":
+                name = self.nodes[args[0]][2]
+                masks[name] = masks.get(name, 0) | (((1 << width) - 1) << args[1])
+            elif op in ("part", "repeat"):
+                roots.append(args[0])
+            elif op == "read":
+                roots.append(args[1])
+            elif op not in ("literal", "parameter"):
+                roots.extend(args)
+        return masks
+
+    def connect_fragments(self):
+        masks = self.consumed()
+        parts = {}
+        split = set()
+        for name, entries in self.fragments.items():
+            values = []
+            expected = 0
+            for offset, width, value, target in sorted(entries, key=lambda item: item[0]):
+                if offset < expected:
+                    self.fail(target, f"Overlapping assignments to {name} at bit {offset}")
+                if offset > expected:
+                    values.insert(0, self.unused_range(masks, name, expected, offset, target))
+                # A later bit can depend on the value assigned to an
+                # earlier bit. A single RHS reading the reassembled bus
+                # would introduce a spurious combinational cycle in FIRRTL.
+                if self.nodes[value][0] not in ("signal", "literal"):
+                    part = self.bridge(f"{name}_{offset + width - 1}_{offset}", width)
+                    self.comb[part] = value
+                    split.add(part)
+                    value = self.ref(part)
+                parts.setdefault(name, []).append((offset, width, value))
+                values.insert(0, value)
+                expected += width
+            if expected != self.widths[name]:
+                values.insert(0, self.unused_range(masks, name, expected, self.widths[name], target))
+            self.driver(name, target)
+            self.comb[name] = self.cat(values)
+        if parts:
+            self.route_slices(parts)
+            self.route_masked_bits(split)
+        self.check_sources(masks)
+
+    def route_slices(self, parts):
+        # Replace a selection with the overlapping pieces. Preserve the
+        # original node index so all consumers share the same edit.
+        for i in range(len(self.nodes)):
+            node = self.nodes[i]
+            if node[0] != "part":
+                continue
+            _, width, operand, low = node
+            parent = self.nodes[operand]
+            if parent[0] != "signal" or parent[2] not in parts:
+                continue
+            items = []
+            for start, size, data in parts[parent[2]]:
+                left, right = max(start, low), min(start + size, low + width)
+                if left < right:
+                    items.insert(0, self.part(data, left - start, right - left))
+            if items and sum(self.width(item) for item in items) == width:
+                self.nodes[i] = self.nodes[self.cat(items)]
+
+    def route_masked_bits(self, split):
+        # A slice can span multiple independently selected lanes. Push
+        # sub-slices back through the bitwise mask, preserving independence
+        # even when an input bit is driven by a different output lane.
+        for i in range(len(self.nodes)):
+            node = self.nodes[i]
+            if node[0] != "part":
+                continue
+            _, width, source, offset = node
+            parent = self.nodes[source]
+            if parent[0] == "signal" and parent[2] in split:
+                value = self.comb[parent[2]]
+                self.nodes[i] = self.nodes[self.project(value, offset, width)]
+
+    def project(self, value, offset, width):
+        op, bits, *args = self.nodes[value]
+        if width == bits:
+            return value
+        if op in ("&", "^", "|", "~"):
+            return self.add(op, width, *(self.project(arg, offset, width) for arg in args))
+        if op == "repeat" and self.width(args[0]) == 1:
+            return args[0] if width == 1 else self.add("repeat", width, args[0], width)
+        if op == "cat":
+            items = []
+            start = 0
+            for arg in reversed(args):
+                stop = start + self.width(arg)
+                left, right = max(start, offset), min(stop, offset + width)
+                if left < right:
+                    items.insert(0, self.project(arg, left - start, right - left))
+                start = stop
+            return self.cat(items)
+        return self.part(value, offset, width)
+
+    def check_sources(self, masks):
+        inputs = {port for direction, port, *_ in self.ports if direction == "in"}
+        missing = masks.keys() - self.drivers.keys() - inputs - self.comb.keys()
+        for name in sorted(missing):
+            key = f"{self.instance.definition.name}.{name}"
+            value = self.unit.req.get("bindings", {}).get(key)
+            if value is None:
+                self.fail(self.instance.definition, "Undriven signal " + key)
+            bits = self.widths[name]
+            if not 0 <= value < (1 << self.values.get(bits, bits)):
+                self.fail(self.instance.definition, "Binding does not fit " + key)
+            self.bindings[name] = value
+            self.comb[name] = self.literal(value, bits)
+
+    def unused_range(self, masks, name, start, stop, node):
+        if (masks.get(name, 0) >> start) & ((1 << (stop - start)) - 1):
+            self.fail(node, f"Undriven bits of {name}[{stop - 1}:{start}] are read")
+        self.unused.setdefault(name, []).append([stop - 1, start])
+        return self.literal(0, stop - start)
+
+    def translate(self):
+        procs = list(self.moore["processes"])
+        indexed_writes = self.indexed_writes()
+        for sym in self.symbols:
+            if isinstance(sym, (sv.NetSymbol, sv.ContinuousAssignSymbol)) and sym.delay:
+                self.fail(sym.delay, "Propagation delays are unsupported in cycle simulation")
+            if isinstance(sym, sv.PrimitiveInstanceSymbol):
+                self.fail(sym, "Primitive instance requires an explicit RTL model")
+            if isinstance(sym, (sv.VariableSymbol, sv.NetSymbol)):
+                self.declare(sym, indexed_writes)
+        for sym in self.symbols:
+            if isinstance(sym, sv.ContinuousAssignSymbol):
+                a = sym.assignment
+                self.continuous(a.left, self.rhs(a.left, a.right))
+            elif isinstance(sym, sv.NetSymbol) and sym.initializer:
+                name = self.name(sym)
+                self.driver(name, sym)
+                bits = self.widths[name]
+                value = self.expr(sym.initializer, bits if isinstance(bits, str) else None)
+                self.comb[name] = self.resized(value, bits, sym.type.isSigned)
+                self.positions[name] = self.unit.position(sym.location)
+            elif isinstance(sym, sv.VariableSymbol) and sym.initializer:
+                if sym.initializer.constant is None:
+                    self.fail(sym, "Initial value must be constant")
+                self.initial[self.name(sym)] = numeric(sym.initializer.constant.value)
+            elif isinstance(sym, sv.ProceduralBlockSymbol):
+                self.process(sym, procs)
+        if procs:
+            self.fail(self.instance.definition, "Unmatched Moore process")
+        for sym, ident, child in self.children:
+            self.bind(sym, ident, child)
+        # Initial blocks can follow the clocked processes in source order.
+        for seq in self.sequential:
+            seq["initial_values"] = {key: self.initial[key] for key in seq["assignments"] if key in self.initial}
+        self.connect_fragments()
+        position = self.unit.position(self.instance.definition.location)
+        startup = sorted(name for seq in self.sequential for name in seq["assignments"] if name not in self.initial)
+        metadata = {**position, "definition": self.instance.definition.name, "configuration": self.config,
+                    **({"declared_defaults": self.original_defaults} if self.parameters else {}),
+                    "parameters": self.values, "startup_unknown": startup, "locations": self.positions,
+                    "instances": {n: mod for n, mod, _, _ in self.instances},
+                    **({"bindings": self.bindings} if self.bindings else {}),
+                    **({"unused_bits": self.unused} if self.unused else {}),
+                    "signed_ports": [n for _, n, _, signed in self.ports if signed]}
+        return ({"name": self.module, "position": position, "configuration": self.config,
+                 "constants": self.constants, "parameters": self.parameters, "ports": self.ports, "wires": self.wires, "nodes": self.nodes,
+                 "instances": self.instances, "memories": self.memories, "writes": self.writes,
+                 "memory_initial": self.memory_initial, "sequential": self.sequential, "behavior": self.comb}, metadata)

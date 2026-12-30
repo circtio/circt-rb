@@ -1,0 +1,392 @@
+"""Slang statements to prioritized data flow with explicit register boundaries."""
+import pyslang as sv
+
+from source_expr import Expressions
+
+
+class Processes(Expressions):
+    def __init__(self):
+        super().__init__()
+        self.begin()
+        self.call_stack = set()
+
+    def begin(self):
+        self.reads = {}
+        self.pending = {}
+        self.assigned = {}
+        self.guard = self.literal(1, 1)
+        self.local_vars = set()
+        self.clock = None
+        self.initializing = False
+        self.induction = set()
+
+    def rhs(self, target, expr):
+        target = self.whole_target(target)
+        size = self.bits(target.symbol) if isinstance(target, sv.NamedValueExpression) else target.type.bitWidth
+        value = self.expr(expr, size if isinstance(size, str) else None)
+        return self.resized(value, size, expr.type.isSigned)
+
+    def pieces(self, target, value):
+        target = self.whole_target(target)
+        if isinstance(target, sv.ConcatenationExpression):
+            low = 0
+            for item in reversed(target.operands):
+                width = item.type.bitWidth
+                yield from self.pieces(item, self.part(value, low, width))
+                low += width
+        elif isinstance(target, sv.NamedValueExpression):
+            name = self.name(target.symbol)
+            yield name, 0, self.widths[name], value
+        elif isinstance(target, (sv.ElementSelectExpression, sv.RangeSelectExpression)):
+            if not isinstance(target.value, sv.NamedValueExpression):
+                self.fail(target, "Nested part-select assignment")
+            name = self.name(target.value.symbol)
+            if target.value.type.isUnpackedArray:
+                index = self.expr(target.selector)
+                if name in self.memories:
+                    self.memory_write(target, name, index, value)
+                    return
+                offset = self.number(index)
+                if offset is None:
+                    self.fail(target, "Variable write to a split array")
+                item = self.arrays[name][offset]
+                yield item, 0, self.widths[item], value
+            else:
+                index = self.select(target)
+                low = self.number(index)
+                yield name, low if low is not None else ("dynamic", index), target.type.bitWidth, value
+        else:
+            self.fail(target, "Unsupported assignment target " + target.kind.name)
+
+    def memory_write(self, target, name, index, value):
+        if self.initializing:
+            offset = self.number(index)
+            word = self.number(value)
+            depth, _ = self.memories[name]
+            if offset is None or offset >= depth or word is None:
+                self.fail(target, "Expected constant memory initialization")
+            self.memory_initial.setdefault(name, [0] * depth)[offset] = word
+            return
+        if not self.clock:
+            self.fail(target, "Memory updates require a clock")
+        bits = self.memories[name][1]
+        wires = []
+        for port, data in (("en", self.guard), ("addr", index), ("data", self.resized(value, bits))):
+            node = self.nodes[data]
+            if node[0] == "signal":
+                wire = node[2]
+            else:
+                wire = self.bridge(f"{name}_write_{port}", self.width(data))
+                self.comb[wire] = data
+            wires.append(wire)
+        self.writes.append((name, self.clock, *wires))
+
+    def insert(self, prior, low, width, value):
+        bits = self.width(prior)
+        if isinstance(low, tuple):
+            index = low[1]
+            ones = self.literal((1 << width) - 1, bits)
+            mask = self.binary("<<", bits, ones, index)
+            kept = self.binary("&", bits, prior, self.negate(mask))
+            new = self.binary("<<", bits, self.resized(value, bits), index)
+            return self.binary("|", bits, kept, new)
+        parts = []
+        if low + width < bits:
+            parts.append(self.part(prior, low + width, bits - low - width))
+        parts.append(value)
+        if low:
+            parts.append(self.part(prior, 0, low))
+        return self.cat(parts)
+
+    def assign(self, expr):
+        if isinstance(expr, sv.UnaryExpression) and expr.op.name in (
+                "Preincrement", "Postincrement", "Predecrement", "Postdecrement"):
+            target = expr.operand
+            width = target.type.bitWidth
+            op = "+" if "increment" in expr.op.name else "-"
+            value = self.binary(op, width, self.expr(target), self.literal(1, width))
+            dest = self.reads
+        elif isinstance(expr, sv.AssignmentExpression):
+            if expr.timingControl or expr.isCompound:
+                self.fail(expr, "Delayed or compound assignment")
+            target = expr.left
+            value = self.rhs(target, expr.right)
+            dest = self.pending if expr.isNonBlocking else self.reads
+        else:
+            self.fail(expr, "Expected an assignment")
+        for name, low, width, fragment in self.pieces(target, value):
+            bits = self.widths[name]
+            if low == 0 and width == bits:
+                self.assigned[name] = -1
+            else:
+                if not isinstance(low, tuple):
+                    self.assigned[name] = self.assigned.get(name, 0) | (((1 << width) - 1) << low)
+                old = dest.get(name)
+                if old is None:
+                    old = self.ref(name) if self.clock and name not in self.local_vars else self.literal(0, bits)
+                fragment = self.insert(old, low, width, fragment)
+            dest[name] = fragment
+
+    def fork(self, test, yes, no):
+        flag = self.number(test)
+        if flag is not None:
+            return yes() if flag else no()
+        old = self.reads, self.pending, self.assigned
+        guard = self.guard
+
+        def branch(body, condition):
+            self.reads, self.pending, self.assigned = (part.copy() for part in old)
+            self.guard = self.binary("&", 1, guard, condition)
+            body()
+            return self.reads, self.pending, self.assigned
+
+        taken = branch(yes, test)
+        other = branch(no, self.negate(test))
+        self.guard = guard
+        self.reads, self.pending, self.assigned = old
+        for result, t, f in zip(old[:2], taken[:2], other[:2]):
+            for name in dict.fromkeys([*t, *f]):
+                if t.get(name) == f.get(name):
+                    result[name] = t[name]
+                else:
+                    default = self.ref(name)
+                    result[name] = self.mux(test, t.get(name, default), f.get(name, default))
+        for name, mask in taken[2].items():
+            self.assigned[name] = mask & other[2].get(name, 0)
+
+    def case(self, stmt, selector, index=0):
+        if stmt.condition.name != "Normal":
+            self.fail(stmt, "Four-state wildcard case requires explicit two-state masks")
+        if index == len(stmt.items):
+            return self.statement(stmt.defaultCase)
+        item = stmt.items[index]
+        if index == len(stmt.items) - 1 and stmt.defaultCase is None:
+            values = {self.number(self.expr(e)) for group in stmt.items for e in group.expressions}
+            if None not in values and len(values) == 1 << stmt.expr.type.bitWidth:
+                return self.statement(item.stmt)
+        match = self.literal(0, 1)
+        for expr in item.expressions:
+            match = self.binary("|", 1, match, self.binary("==", 1, selector, self.expr(expr)))
+        self.fork(match, lambda: self.statement(item.stmt), lambda: self.case(stmt, selector, index + 1))
+
+    def declare_local(self, sym):
+        name = self.name(sym)
+        self.local_vars.add(name)
+        self.widths[name] = sym.type.bitWidth
+        if sym.initializer:
+            self.reads[name] = self.expr(sym.initializer)
+
+    def statement(self, stmt):
+        if stmt is None or stmt.kind.name == "Empty":
+            return
+        kind = stmt.kind.name
+        if kind == "List":
+            for child in stmt.list:
+                self.statement(child)
+        elif kind == "Block":
+            self.statement(stmt.body)
+        elif kind == "ExpressionStatement":
+            self.assign(stmt.expr)
+        elif kind == "Conditional":
+            self.fork(self.condition(stmt.conditions), lambda: self.statement(stmt.ifTrue),
+                      lambda: self.statement(stmt.ifFalse))
+        elif kind == "VariableDeclaration":
+            self.declare_local(stmt.symbol)
+        elif kind == "Case":
+            self.case(stmt, self.expr(stmt.expr))
+        elif kind == "ForLoop":
+            for sym in stmt.loopVars:
+                self.declare_local(sym)
+            for init in stmt.initializers:
+                self.assign(init)
+                if isinstance(init, sv.AssignmentExpression) and isinstance(init.left, sv.NamedValueExpression):
+                    self.induction.add(self.name(init.left.symbol))
+            for _ in range(65536):
+                step = self.number(self.expr(stmt.stopExpr))
+                if step is None:
+                    self.fail(stmt, "Loop bounds must be constant during elaboration")
+                if not step:
+                    return
+                self.statement(stmt.body)
+                for update in stmt.steps:
+                    self.assign(update)
+            self.fail(stmt, "Loop did not terminate in 65536 iterations")
+        else:
+            self.fail(stmt, "Unsupported statement " + kind)
+
+    def function(self, expr):
+        func = expr.subroutine
+        if func in self.call_stack:
+            self.fail(expr, "Recursive function call")
+        args = [self.expr(arg) for arg in expr.arguments]
+        self.call_stack.add(func)
+        old = self.reads, self.pending, self.assigned, self.local_vars, self.clock
+        self.reads, self.pending, self.assigned, self.local_vars, self.clock = self.reads.copy(), {}, {}, set(), None
+        result = self.name(next(x for x in func if x.name == func.name))
+        self.widths[result] = func.returnType.bitWidth
+        self.local_vars.add(result)
+        self.reads[result] = self.literal(0, self.widths[result])
+        for param, value in zip(func.arguments, args):
+            if param.direction.name != "In":
+                self.fail(param, "Function with an output or reference argument")
+            self.declare_local(param)
+            self.reads[self.name(param)] = value
+        self.statement(func.body)
+        if self.pending or not self.complete(result):
+            self.fail(expr, "Function must assign every result bit on every path")
+        value = self.reads[result]
+        self.reads, self.pending, self.assigned, self.local_vars, self.clock = old
+        self.call_stack.remove(func)
+        return value
+
+    def complete(self, name):
+        mask = self.assigned.get(name, 0)
+        return mask == -1 or (isinstance(self.widths[name], int) and mask == (1 << self.widths[name]) - 1)
+
+    def reset_value(self, value):
+        node = self.nodes[value]
+        if node[0] == "literal" and len(node) == 4:
+            return node[3]
+        if node[0] == "literal" and node[2] == 0:
+            return 0
+        return self.number(value)
+
+    def reset_test(self, value, reset, low):
+        # An unsized zero in "if (rst_n == 0)" may widen the input to
+        # 32 bits. Asynchronous reset extraction must still use the pin.
+        node = self.nodes[value]
+        if node[0] == "~":
+            return self.reset_test(node[2], reset, not low)
+        if node[0] in ("resize", "signed_resize"):
+            return self.reset_test(node[2], reset, low)
+        if node[0] in ("==", "!="):
+            for signal, constant in ((node[2], node[3]), (node[3], node[2])):
+                level = self.number(constant)
+                if level in (0, 1):
+                    sense = low ^ (node[0] == "!=") ^ (level == 0)
+                    return self.reset_test(signal, reset, sense)
+        return not low and value == self.ref(reset)
+
+    def match_process(self, sym, procs):
+        pos = self.unit.position(sym.location)
+        for i, process in enumerate(procs):
+            if any(self.unit.matches(pos, origin) for origin in process["origins"]):
+                return procs.pop(i)
+        self.fail(sym, "Missing typed Moore process at this location")
+
+    def process(self, sym, procs):
+        self.begin()
+        stmt = sym.body
+        if sym.procedureKind.name == "Initial":
+            while isinstance(stmt, sv.BlockStatement):
+                stmt = stmt.body
+            if stmt.kind.name == "Empty" or (stmt.kind.name == "List" and not stmt.list):
+                return
+            self.match_process(sym, procs)
+            self.initializing = True
+            self.statement(stmt)
+            if self.pending:
+                self.fail(sym, "A static initializer cannot schedule a non-blocking update")
+            for name, expr in self.reads.items():
+                if name in self.local_vars:
+                    continue
+                value = self.number(expr)
+                if value is None:
+                    self.fail(sym, "Initial register value must be constant")
+                self.initial[name] = value
+            self.begin()
+            return
+        proc = self.match_process(sym, procs)
+        events = []
+        if isinstance(stmt, sv.TimedStatement):
+            control = stmt.timing
+            if isinstance(control, sv.EventListControl):
+                events = control.events
+            elif isinstance(control, sv.SignalEventControl):
+                events = [control]
+            elif not isinstance(control, sv.ImplicitEventControl):
+                self.fail(sym, "Unsupported event control")
+            stmt = stmt.stmt
+        if not events and proc["kind"] != "always_comb":
+            self.fail(sym, "Expected always_comb or a clocked process")
+        edges = [e["edge"] for e in proc["events"]]
+        if edges != ["any_change" if e.edge.name == "None_" else e.edge.name.lower() for e in events]:
+            self.fail(sym, "Slang and Moore disagree on clock edges")
+        if events and set(edges) == {"any_change"}:
+            # An explicit combinational sensitivity list has the same RTL
+            # meaning as @* provided all paths assign every output bit.
+            events = []
+        for event in events:
+            if event.iffCondition or not isinstance(event.expr, sv.NamedValueExpression):
+                self.fail(sym, "Clock or reset must be a signal")
+        if events:
+            if edges[0] not in ("posedge", "negedge") or len(events) > 2:
+                self.fail(sym, "Expected a clock edge and optional asynchronous reset")
+            self.clock = self.name(events[0].expr.symbol)
+            if edges[0] == "negedge":
+                if self.clock not in self.inverted:
+                    inverted = self.bridge(f"{self.clock}_n", 1)
+                    self.comb[inverted] = self.negate(self.ref(self.clock))
+                    self.inverted[self.clock] = inverted
+                self.clock = self.inverted[self.clock]
+        seq = {"clock": self.clock}
+        if len(events) == 2:
+            while isinstance(stmt, sv.BlockStatement):
+                stmt = stmt.body
+            reset = self.name(events[1].expr.symbol)
+            low = edges[1] == "negedge"
+            expected = self.negate(self.ref(reset)) if low else self.ref(reset)
+            if isinstance(stmt, sv.ConditionalStatement) and self.reset_test(self.condition(stmt.conditions), reset, low):
+                self.statement(stmt.ifTrue)
+                values = {name: self.reset_value(value) for name, value in self.pending.items()}
+                if None in values.values() or self.reads:
+                    self.fail(sym, "Asynchronous reset values must be constant")
+                self.pending, self.assigned = {}, {}
+                self.guard = self.negate(expected)
+                stmt = stmt.ifFalse
+            elif isinstance(stmt, sv.ExpressionStatement) and isinstance(stmt.expr, sv.AssignmentExpression):
+                self.assign(stmt.expr)
+                values = {}
+                for name, value in self.pending.items():
+                    node = self.nodes[value]
+                    if node[0] != "mux" or not self.reset_test(node[2], reset, low) or self.reset_value(node[3]) is None:
+                        self.fail(sym, "Expected a ternary asynchronous reset assignment")
+                    values[name] = self.reset_value(node[3])
+                    self.pending[name] = node[4]
+                stmt = None
+            else:
+                self.fail(sym, "Asynchronous reset condition must match the sensitivity list")
+            seq.update(reset=reset, reset_active_low=low, reset_values=values)
+        self.statement(stmt)
+        if self.pending.keys() & self.reads.keys():
+            self.fail(sym, "Mixed blocking and non-blocking assignments to a signal")
+        updates = {**self.reads, **self.pending}
+        # After constant specialization a register can be writable only
+        # during reset. Preserve its hold path and the asynchronous edge.
+        for name in seq.get("reset_values", {}):
+            updates.setdefault(name, self.ref(name))
+        for name in self.induction:
+            updates.pop(name, None)
+        for name in sorted(self.local_vars - self.induction):
+            # A static block variable may be read on a path before being
+            # overwritten. Preserve its state in a clocked block.
+            if self.clock and name in updates and self.number(updates[name]) is None and not self.complete(name):
+                self.wire(name, self.widths[name])
+            else:
+                updates.pop(name, None)
+        for name in updates:
+            self.driver(name, sym)
+            self.positions[name] = self.unit.position(sym.location)
+        if not self.clock:
+            for name in updates:
+                if not self.complete(name):
+                    self.fail(sym, "Inferred latch on " + name)
+            self.comb.update(updates)
+        elif updates:
+            if "reset" in seq:
+                for name in updates:
+                    if name not in seq["reset_values"]:
+                        updates[name] = self.mux(expected, self.ref(name), updates[name])
+            seq["assignments"] = updates
+            self.sequential.append(seq)
+        self.begin()

@@ -1,0 +1,373 @@
+"""Typed, interned expressions shared by procedural and continuous assignments."""
+import operator
+import re
+
+import pyslang as sv
+
+
+class Unsupported(ValueError):
+    pass
+
+
+BINARY = {
+    "BinaryAnd": "&", "BinaryOr": "|", "BinaryXor": "^", "BinaryXnor": "xnor",
+    "Add": "+", "Subtract": "-", "Multiply": "*", "Divide": "/", "Mod": "%",
+    "LogicalShiftLeft": "<<", "LogicalShiftRight": ">>", "ArithmeticShiftLeft": "<<",
+    "ArithmeticShiftRight": ">>", "Equality": "==", "Inequality": "!=",
+    "LessThan": "<", "LessThanEqual": "ule", "GreaterThan": ">", "GreaterThanEqual": "uge",
+    "CaseEquality": "==", "CaseInequality": "!=",
+}
+COMPARISONS = {
+    "Equality", "Inequality", "CaseEquality", "CaseInequality", "LessThan", "LessThanEqual",
+    "GreaterThan", "GreaterThanEqual",
+}
+SIGNED = {
+    "ArithmeticShiftRight": "shrs", "Divide": "divs", "Mod": "mods",
+    "LessThan": "slt", "LessThanEqual": "sle", "GreaterThan": "sgt", "GreaterThanEqual": "sge",
+}
+FOLD = {
+    "+": operator.add, "-": operator.sub, "*": operator.mul, "&": operator.and_, "|": operator.or_,
+    "^": operator.xor, "<": operator.lt, ">": operator.gt, "ule": operator.le, "uge": operator.ge,
+    "==": operator.eq, "!=": operator.ne, ">>": operator.rshift, "<<": operator.lshift,
+}
+REDUCE = {
+    "BitwiseAnd": "and", "BitwiseOr": "or", "BitwiseXor": "xor",
+    "BitwiseNand": "and", "BitwiseNor": "or", "BitwiseXnor": "xor",
+}
+
+
+class Expressions:
+    def __init__(self):
+        self.nodes = []
+        self.index = {}
+        self.widths = {}
+        self.parameters = {}
+        self.constants = {}
+        self.locals = {}
+        self.reads = {}
+
+    def add(self, op, width, *args):
+        key = (op, width, *args)
+        if key not in self.index:
+            self.index[key] = len(self.nodes)
+            self.nodes.append(key)
+        return self.index[key]
+
+    def width(self, value):
+        return self.nodes[value][1]
+
+    def ref(self, name):
+        return self.add("signal", self.widths[name], name)
+
+    def literal(self, number, width):
+        if isinstance(width, int):
+            number &= (1 << width) - 1
+        return self.add("literal", width, number)
+
+    def number(self, value):
+        node = self.nodes[value]
+        return node[2] if node[0] == "literal" and isinstance(node[1], int) else None
+
+    def resized(self, value, width, signed=False):
+        bits = self.width(value)
+        if bits == width:
+            return value
+        number = self.number(value)
+        if number is not None and isinstance(width, int):
+            if signed and number >> (bits - 1):
+                number -= 1 << bits
+            return self.literal(number, width)
+        return self.add("signed_resize" if signed else "resize", width, value)
+
+    def binary(self, op, width, left, right):
+        a, b = self.number(left), self.number(right)
+        if a is not None and b is not None and op in ("slt", "sgt", "sle", "sge"):
+            sign = 1 << (self.width(left) - 1)
+            pred = {"slt": "<", "sgt": ">", "sle": "ule", "sge": "uge"}[op]
+            return self.literal(int(FOLD[pred](a ^ sign, b ^ sign)), width)
+        if a is not None and b is not None and op in FOLD:
+            if op in ("<<", ">>") and b >= self.width(left):
+                return self.literal(0, width)
+            return self.literal(int(FOLD[op](a, b)), width)
+        if op in ("&", "|") and width == 1:
+            if a is not None:
+                return right if bool(a) == (op == "&") else left
+            if b is not None:
+                return left if bool(b) == (op == "&") else right
+        return self.add(op, width, left, right)
+
+    def negate(self, value):
+        op, width, operand, *_ = self.nodes[value]
+        if op == "~":
+            return operand
+        if op == "literal" and isinstance(width, int):
+            return self.literal(~operand, width)
+        return self.add("~", width, value)
+
+    def truth(self, value):
+        if self.width(value) == 1:
+            return value
+        number = self.number(value)
+        return self.literal(int(bool(number)), 1) if number is not None else self.add("or", 1, value)
+
+    def mux(self, test, yes, no):
+        flag = self.number(test)
+        if yes == no or flag is not None:
+            return yes if flag else no
+        if self.width(yes) == self.width(no) == 1:
+            if self.number(yes) == 1 and self.number(no) == 0:
+                return test
+            if self.number(yes) == 0 and self.number(no) == 1:
+                return self.negate(test)
+        return self.add("mux", self.width(yes), test, yes, no)
+
+    def part(self, value, low, width):
+        bits = self.width(value)
+        if low == 0 and width == bits:
+            return value
+        if low < 0 or (isinstance(bits, int) and low + width > bits):
+            raise Unsupported(f"Out-of-range selection [{low + width - 1}:{low}] of {bits}-bit signal")
+        number = self.number(value)
+        if number is not None:
+            return self.literal(number >> low, width)
+        if self.nodes[value][0] == "part":
+            _, _, parent, offset = self.nodes[value]
+            return self.part(parent, offset + low, width)
+        return self.add("part", width, value, low)
+
+    def cat(self, items):
+        if len(items) == 1:
+            return items[0]
+        width = sum(self.width(v) for v in items)
+        if all(self.number(v) is not None for v in items):
+            result = 0
+            for item in items:
+                result = (result << self.width(item)) | self.number(item)
+            return self.literal(result, width)
+        return self.add("cat", width, *items)
+
+    def select(self, expr):
+        """Translate source indices, including non-zero and ascending bounds."""
+        bounds = expr.value.type.fixedRange
+        down = bounds.left >= bounds.right
+        if isinstance(expr, sv.ElementSelectExpression):
+            index = self.expr(expr.selector)
+        else:
+            index = self.expr(expr.left)
+            kind = expr.selectionKind.name
+            if kind == "Simple":
+                index = self.expr(expr.right)
+            elif (kind == "IndexedDown") == down:
+                delta = self.literal(expr.type.bitWidth - 1, self.width(index))
+                index = self.binary("-" if down else "+", self.width(index), index, delta)
+        if not down or bounds.right:
+            offset = self.literal(bounds.right, self.width(index))
+            a, b = (index, offset) if down else (offset, index)
+            index = self.binary("-", self.width(index), a, b)
+        return index
+
+    def read_select(self, expr):
+        if self.parameters and self.whole_vector(expr):
+            return self.expr(expr.value)
+        if expr.value.type.isUnpackedArray:
+            return self.array_read(expr)
+        value = self.expr(expr.value)
+        index = self.select(expr)
+        low = self.number(index)
+        if low is None:
+            value = self.binary(">>", self.width(value), value, index)
+        return self.part(value, low or 0, expr.type.bitWidth)
+
+    def condition(self, conditions):
+        if len(conditions) != 1 or conditions[0].pattern:
+            self.fail(conditions[0].expr, "Pattern matching is unsupported")
+        return self.truth(self.expr(conditions[0].expr))
+
+    def require_two_state(self, node):
+        # Slang can fold e.g. (1'bx === 1'bx) to a perfectly known one.
+        # Inspect the operands as well as the result before accepting it.
+        if isinstance(node, (sv.IntegerLiteral, sv.UnbasedUnsizedIntegerLiteral)) and node.value.hasUnknown:
+            self.fail(node, "Four-state X/Z literal in synthesizable logic")
+        if isinstance(node, sv.NamedValueExpression) and isinstance(node.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol)):
+            if node.symbol.value.hasUnknown():
+                self.fail(node, "Four-state X/Z parameter")
+        if isinstance(node, sv.CallExpression) and node.isSystemCall and node.subroutineName == "$isunknown":
+            self.fail(node, "Four-state X/Z test in synthesizable logic")
+
+    def named_literal(self, sym, width):
+        # Preserve module-local encodings, including directly referenced
+        # enum items. A folded arithmetic expression has its own value.
+        if not isinstance(width, int) or sym.value.hasUnknown():
+            return None
+        if isinstance(sym, sv.ParameterSymbol) and not sym.isLocalParam:
+            return None
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", sym.name) or sym.name in ("CIRCT", "RHDL", "BEGIN", "END"):
+            return None
+        if sym.hierarchicalPath != self.instance.hierarchicalPath + "." + sym.name:
+            return None
+        value = int(sym.value.value) & ((1 << sym.type.bitWidth) - 1)
+        if width != sym.type.bitWidth:
+            return None
+        self.constants[sym.name] = value
+        return self.add("literal", width, value, sym.name)
+
+    @staticmethod
+    def common_width(*widths):
+        """A numeric maximum or a maximum deferred to Ruby elaboration."""
+        terms = set()
+        for width in widths:
+            terms.update(width if isinstance(width, tuple) else [width])
+        names = sorted(x for x in terms if isinstance(x, str))
+        fixed = max((x for x in terms if isinstance(x, int)), default=1)
+        if not names:
+            return fixed
+        if fixed > 1:
+            names.append(fixed)
+        return names[0] if len(names) == 1 else tuple(names)
+
+    def natural_width(self, expr):
+        # Slang inserted conversions for this one elaboration. Recover the
+        # widths that determine the context at a different parameter value.
+        if isinstance(expr, sv.ConversionExpression) and expr.isImplicit:
+            return self.natural_width(expr.operand)
+        if isinstance(expr, sv.NamedValueExpression) and not isinstance(
+                expr.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol)):
+            return self.bits(expr.symbol)
+        if isinstance(expr, sv.UnbasedUnsizedIntegerLiteral):
+            return 1
+        if isinstance(expr, sv.BinaryExpression):
+            op = expr.op.name
+            if op in COMPARISONS or op in ("LogicalAnd", "LogicalOr"):
+                return 1
+            left = self.natural_width(expr.left)
+            return left if "Shift" in op else self.common_width(left, self.natural_width(expr.right))
+        if isinstance(expr, sv.ConditionalExpression):
+            return self.common_width(self.natural_width(expr.left), self.natural_width(expr.right))
+        if isinstance(expr, sv.UnaryExpression) and expr.op.name in ("BitwiseNot", "Plus", "Minus"):
+            return self.natural_width(expr.operand)
+        if self.whole_vector(expr):
+            return self.natural_width(expr.value)
+        if isinstance(expr, sv.ReplicationExpression) and isinstance(expr.count, sv.NamedValueExpression):
+            return expr.count.symbol.name
+        return expr.type.bitWidth
+
+    def expr(self, expr, context=None):
+        kind = expr.kind.name
+        size = expr.type.bitWidth
+        width = context or size
+        if kind == "NamedValue":
+            sym = expr.symbol
+            if sym in self.locals:
+                return self.locals[sym]
+            if isinstance(sym, sv.ParameterSymbol) and sym.name in self.parameters:
+                return self.add("parameter", size, sym.name)
+            if isinstance(sym, (sv.ParameterSymbol, sv.EnumValueSymbol)):
+                if sym.value.hasUnknown():
+                    self.fail(expr, "Four-state X/Z parameter")
+                named = self.named_literal(sym, width)
+                return named if named is not None else self.literal(int(sym.value.value), width)
+            name = self.name(sym)
+            return self.reads[name] if name in self.reads else self.ref(name)
+        if kind in ("IntegerLiteral", "UnbasedUnsizedIntegerLiteral"):
+            if expr.value.hasUnknown:
+                self.fail(expr, "Four-state X/Z literal in synthesizable logic")
+            number = int(expr.value)
+            return self.literal(-1 if kind == "UnbasedUnsizedIntegerLiteral" and number else number, width)
+        if expr.constant is not None and (not self.parameters or kind in (
+                "IntegerLiteral", "UnbasedUnsizedIntegerLiteral", "StringLiteral", "NamedValue")):
+            expr.visit(self.require_two_state)
+            constant = expr.constant.value
+            if not isinstance(constant, sv.SVInt) or constant.hasUnknown:
+                self.fail(expr, "Four-state X/Z or non-integral constant in synthesizable logic")
+            if kind == "UnbasedUnsizedIntegerLiteral" and int(constant):
+                return self.literal(-1, width)
+            return self.literal(int(constant), width)
+        if kind == "Conversion":
+            operand = expr.operand
+            propagate = context if expr.isImplicit and kind_of(operand) else None
+            return self.resized(self.expr(operand, propagate), width, operand.type.isSigned and expr.type.isSigned)
+        if kind in ("RangeSelect", "ElementSelect"):
+            return self.read_select(expr)
+        if kind == "ConditionalOp":
+            test = self.condition(expr.conditions)
+            if self.number(test) is not None:
+                return self.expr(expr.left if self.number(test) else expr.right, context)
+            return self.mux(test, self.resized(self.expr(expr.left, context), width, expr.left.type.isSigned),
+                            self.resized(self.expr(expr.right, context), width, expr.right.type.isSigned))
+        if kind == "BinaryOp":
+            return self.binary_expr(expr, width)
+        if kind == "UnaryOp":
+            op = expr.op.name
+            arg = self.expr(expr.operand, context if op in ("BitwiseNot", "Plus", "Minus") else None)
+            if op == "LogicalNot":
+                return self.negate(self.truth(arg))
+            if op == "BitwiseNot":
+                return self.negate(arg)
+            if op in REDUCE:
+                value = self.add(REDUCE[op], 1, arg)
+                return self.negate(value) if op in ("BitwiseNor", "BitwiseNand", "BitwiseXnor") else value
+            if op == "Minus":
+                return self.binary("-", width, self.literal(0, width), arg)
+            if op == "Plus":
+                return arg
+            self.fail(expr, "Unsupported unary operator " + op)
+        if kind == "Concatenation":
+            return self.cat([self.expr(item) for item in expr.operands if item.type.bitWidth])
+        if kind == "Replication":
+            if self.parameters and isinstance(expr.count, sv.NamedValueExpression):
+                count = expr.count.symbol.name
+                value = self.expr(expr.concat)
+                if self.number(value) == 0:
+                    return self.literal(0, count)
+                return self.add("repeat", count, value, count)
+            count = self.number(self.expr(expr.count))
+            if count is None or count <= 0:
+                self.fail(expr, "Replication requires a constant positive count")
+            return self.add("repeat", size, self.expr(expr.concat), count)
+        if kind == "Call" and not expr.isSystemCall:
+            return self.function(expr)
+        self.fail(expr, "Unsupported expression " + kind)
+
+    def binary_expr(self, expr, width):
+        op = expr.op.name
+        if op in ("LogicalAnd", "LogicalOr"):
+            a, b = self.truth(self.expr(expr.left)), self.truth(self.expr(expr.right))
+            return self.binary("&" if op == "LogicalAnd" else "|", 1, a, b)
+        if op == "Power" and isinstance(width, int):
+            base = self.number(self.expr(expr.left))
+            exponent = self.number(self.expr(expr.right))
+            if base is not None and exponent is not None:
+                return self.literal(pow(base, exponent, 1 << width), width)
+        if op not in BINARY:
+            self.fail(expr, "Unsupported binary operator " + op)
+        if op in ("CaseEquality", "CaseInequality"):
+            # A comparison with a known bit pattern has ordinary equality
+            # semantics over the declared two-state input domain.
+            if not any(x.constant is not None and not x.constant.hasUnknown() for x in (expr.left, expr.right)):
+                self.fail(expr, "Four-state comparison requires known two-state data")
+        operator_name = BINARY[op]
+        if expr.left.type.isSigned:
+            operator_name = SIGNED.get(op, operator_name)
+        sizing = width if not isinstance(width, int) else None
+        if self.parameters:
+            if op in COMPARISONS:
+                operand_size = self.common_width(self.natural_width(expr.left), self.natural_width(expr.right))
+                sizing = operand_size if not isinstance(operand_size, int) else None
+                width = 1
+            elif not sizing or op in ("LogicalShiftRight", "ArithmeticShiftRight", "Divide", "Mod"):
+                # Truncation can be pushed through +, - and * but not
+                # through division or a right shift of a wider expression.
+                effective = self.common_width(width, self.natural_width(expr))
+                if not isinstance(effective, int):
+                    sizing = width = effective
+        left = self.expr(expr.left, sizing)
+        right = self.expr(expr.right, None if "Shift" in op else sizing)
+        if sizing:
+            left = self.resized(left, sizing, expr.left.type.isSigned)
+            if "Shift" not in op:
+                right = self.resized(right, sizing, expr.right.type.isSigned)
+        return self.binary(operator_name, width, left, right)
+
+
+def kind_of(expr):
+    return expr.kind.name in ("BinaryOp", "UnaryOp", "ConditionalOp")
