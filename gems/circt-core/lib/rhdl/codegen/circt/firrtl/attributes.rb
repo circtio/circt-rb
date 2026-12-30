@@ -45,7 +45,8 @@ module RHDL
               else
                 next
               end
-              annotate_attribute(nil, "circt_rb_param_v1_#{packed_attribute(bits, value)}_#{FIRRTL.sanitize(key)}")
+              signed = value.negative? ? 's' : ''
+              annotate_attribute(nil, "circt_rb_param_v1_#{signed}#{packed_attribute(bits, value)}_#{FIRRTL.sanitize(key)}")
             end
           end
 
