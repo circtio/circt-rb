@@ -137,6 +137,14 @@ class Module(Processes):
         self.instance.body.visit(check)
         if unsafe:
             return self.fixed(*unsafe[0])
+        # Ruby parameters do not truncate. A packed type (including a
+        # typedef) or a narrow integer can change WIDTH=9 into WIDTH=1.
+        for p in self.params:
+            syntax = p.declaredType.typeSyntax
+            if isinstance(syntax, sv.ImplicitTypeSyntax) and not syntax.dimensions:
+                continue
+            if not (p.type.isPredefinedInteger and p.type.bitWidth >= 32):
+                return self.fixed("typed_parameter", p)
         self.original_defaults = defaults
         # Standalone use of any imported specialization must reproduce
         # its effective interface. Retain the declarations in provenance.
