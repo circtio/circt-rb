@@ -67,7 +67,7 @@ start in `packages/circt-rb` and skip the clone commands.
 ```sh
 git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
-git -C circt-host checkout --detach e6acd6da8dae2cae74e3545dae7697e42095d38c
+git -C circt-host checkout --detach d4ac6db8beb471878ec932dfe4efb27bbfe239ff
 git clone https://github.com/circtio/circt-runtime.git
 cd circt-rb
 bundle install
