@@ -245,11 +245,11 @@ class Processes(Expressions):
 
     def reset_value(self, value):
         node = self.nodes[value]
-        if node[0] == "literal" and len(node) == 4:
-            return node[3]
-        if node[0] == "literal" and node[2] == 0:
-            return 0
-        return self.number(value)
+        if node[0] == "literal":
+            # A literal can have a symbolic width. Keep '1 as -1 so every
+            # bit is set even for a new, wider parameterization.
+            return node[3] if len(node) == 4 else node[2]
+        return None
 
     def reset_test(self, value, reset, low):
         # An unsized zero in "if (rst_n == 0)" may widen the input to
@@ -266,6 +266,22 @@ class Processes(Expressions):
                     sense = low ^ (node[0] == "!=") ^ (level == 0)
                     return self.reset_test(signal, reset, sense)
         return not low and value == self.ref(reset)
+
+    def reset_first(self, stmt, event):
+        # Event lists have no priority. The guard identifies which of
+        # the two signal edges asserts reset, including the ternary form.
+        if isinstance(stmt, sv.ConditionalStatement):
+            guard = self.condition(stmt.conditions)
+        elif isinstance(stmt, sv.ExpressionStatement) and isinstance(stmt.expr, sv.AssignmentExpression):
+            rhs = stmt.expr.right
+            while isinstance(rhs, sv.ConversionExpression) and rhs.isImplicit:
+                rhs = rhs.operand
+            if not isinstance(rhs, sv.ConditionalExpression):
+                return False
+            guard = self.condition(rhs.conditions)
+        else:
+            return False
+        return self.reset_test(guard, self.name(event.expr.symbol), event.edge.name.lower() == "negedge")
 
     def match_process(self, sym, procs):
         pos = self.unit.position(sym.location)
@@ -290,7 +306,7 @@ class Processes(Expressions):
             for name, expr in self.reads.items():
                 if name in self.local_vars:
                     continue
-                value = self.number(expr)
+                value = self.reset_value(expr)
                 if value is None:
                     self.fail(sym, "Initial register value must be constant")
                 self.initial[name] = value
@@ -320,8 +336,14 @@ class Processes(Expressions):
             if event.iffCondition or not isinstance(event.expr, sv.NamedValueExpression):
                 self.fail(sym, "Clock or reset must be a signal")
         if events:
-            if edges[0] not in ("posedge", "negedge") or len(events) > 2:
+            if len(events) > 2 or any(edge not in ("posedge", "negedge") for edge in edges):
                 self.fail(sym, "Expected a clock edge and optional asynchronous reset")
+            if len(events) == 2:
+                while isinstance(stmt, sv.BlockStatement):
+                    stmt = stmt.body
+                if self.reset_first(stmt, events[0]):
+                    events = [events[1], events[0]]
+                    edges.reverse()
             self.clock = self.name(events[0].expr.symbol)
             if edges[0] == "negedge":
                 if self.clock not in self.inverted:
@@ -331,8 +353,6 @@ class Processes(Expressions):
                 self.clock = self.inverted[self.clock]
         seq = {"clock": self.clock}
         if len(events) == 2:
-            while isinstance(stmt, sv.BlockStatement):
-                stmt = stmt.body
             reset = self.name(events[1].expr.symbol)
             low = edges[1] == "negedge"
             expected = self.negate(self.ref(reset)) if low else self.ref(reset)

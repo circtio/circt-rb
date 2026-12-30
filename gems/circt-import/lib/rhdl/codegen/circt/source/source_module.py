@@ -457,10 +457,22 @@ class Module(Processes):
                 value = self.expr(sym.initializer, bits if isinstance(bits, str) else None)
                 self.comb[name] = self.resized(value, bits, sym.type.isSigned)
                 self.positions[name] = self.unit.position(sym.location)
-            elif isinstance(sym, sv.VariableSymbol) and sym.initializer:
-                if sym.initializer.constant is None:
+            elif isinstance(sym, (sv.PortSymbol, sv.VariableSymbol)) and sym.initializer:
+                # Slang records an ANSI output initializer on the port
+                # instead of its internal variable. Input defaults belong
+                # to the connection and cannot initialize register state.
+                if isinstance(sym, sv.PortSymbol) and sym.direction.name != "Out":
+                    continue
+                variable = sym.internalSymbol if isinstance(sym, sv.PortSymbol) else sym
+                if not isinstance(variable, sv.VariableSymbol):
+                    self.fail(sym, "Only variable outputs can have an initial value")
+                name = self.name(variable)
+                bits = self.widths[name]
+                literal = self.expr(sym.initializer, bits if isinstance(bits, str) else None)
+                value = self.reset_value(literal)
+                if value is None:
                     self.fail(sym, "Initial value must be constant")
-                self.initial[self.name(sym)] = numeric(sym.initializer.constant.value)
+                self.initial[name] = value
             elif isinstance(sym, sv.ProceduralBlockSymbol):
                 self.process(sym, procs)
         if procs:
