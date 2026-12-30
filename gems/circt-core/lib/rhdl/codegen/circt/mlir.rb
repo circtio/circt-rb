@@ -39,12 +39,10 @@ module RHDL
         class ModuleEmitter
           include Drivers
 
-          PROJECT_ROOT = RHDL::Workspace.root.freeze
-
           def initialize(mod, module_lookup: {}, sources: nil, source_root: nil)
             @mod = mod
             @sources = sources
-            @source_root = source_root
+            @source_prefixes = RHDL::Workspace.source_prefixes(source_root)
             @assign_origins = {}.compare_by_identity
             @state_origins = {}
             @module_lookup = module_lookup
@@ -141,13 +139,8 @@ module RHDL
 
             # Generated packages can move between the local build cache and
             # a clean checkout. Hash the real file but embed its package path.
-            file = if @source_root && path.start_with?("#{@source_root}/")
-                     path.delete_prefix("#{@source_root}/")
-                   elsif path.start_with?("#{PROJECT_ROOT}/")
-                     path.delete_prefix("#{PROJECT_ROOT}/")
-                   else
-                     File.basename(path)
-                   end
+            prefix = @source_prefixes.find { |dir| path.start_with?(dir) }
+            file = prefix ? path.delete_prefix(prefix) : File.basename(path)
             return if file.match?(/[[:cntrl:]]/)
 
             if @sources && !@sources.key?(file) && File.file?(path)

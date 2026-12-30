@@ -92,7 +92,7 @@ module RHDL
             @top_name = top
             @annotations = annotations
             @sources = sources
-            @source_root = root
+            @source_prefixes = RHDL::Workspace.source_prefixes(root)
             @lines = []
             @names = {}
             @reserved = Set.new
@@ -271,8 +271,8 @@ module RHDL
 
             # Use portable source labels. Never inspect a path received from
             # an input MLIR or FIRRTL file.
-            root = [@source_root, RHDL::Workspace.root].compact.find { |dir| path.start_with?("#{dir}/") }
-            file = root ? path.delete_prefix("#{root}/") : File.basename(path)
+            prefix = @source_prefixes.find { |dir| path.start_with?(dir) }
+            file = prefix ? path.delete_prefix(prefix) : File.basename(path)
             return '' if file.match?(/[[:cntrl:]\[\]\\]/)
 
             if @sources && !@sources.key?(file) && File.file?(path)
