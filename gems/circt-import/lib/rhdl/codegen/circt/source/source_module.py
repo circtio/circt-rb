@@ -50,7 +50,7 @@ class Module(Processes):
         self.params = [p for p in instance.body.parameters if not p.isLocalParam]
         for symbol in syms:
             if isinstance(symbol, sv.ParameterSymbol):
-                self.check_constant(symbol)
+                self.unit.check_constant(symbol)
         self.values = {p.name: numeric(p.value.value) for p in self.params}
         self.config = self.configuration()
 

@@ -16,17 +16,24 @@ except (ImportError, importlib.metadata.PackageNotFoundError):
 from source_module import Module, Unsupported
 
 
-def check_generate(symbol, error):
+def check_generate(symbol, unit):
     # The elaborated AST retains the selected blocks, not their predicates.
     # Inspect only the controlling syntax, never an inactive branch body.
-    def check(token):
-        if not isinstance(token, sv.Token):
+    def check(node):
+        if isinstance(node, (sv.IdentifierNameSyntax, sv.ScopedNameSyntax)):
+            # Resolve the entire name. Visiting the last component of a
+            # package-qualified name alone could select a different symbol.
+            target = symbol.parentScope.lookupName(str(node).strip())
+            if isinstance(target, (sv.ParameterSymbol, sv.EnumValueSymbol, sv.SubroutineSymbol)):
+                unit.check_constant(target)
+            return sv.VisitAction.Skip
+        if not isinstance(node, sv.Token):
             return
-        value = token.value
+        value = node.value
         if (isinstance(value, sv.SVInt) and value.hasUnknown
                 or isinstance(value, sv.logic_t) and value.isUnknown
-                or token.kind == sv.TokenKind.SystemIdentifier and token.rawText == "$isunknown"):
-            error(token, "Four-state X/Z in generate selection")
+                or node.kind == sv.TokenKind.SystemIdentifier and node.rawText == "$isunknown"):
+            unit.error(node, "Four-state X/Z in generate selection")
 
     node = symbol.syntax
     if isinstance(node, sv.LoopGenerateSyntax):
@@ -46,20 +53,20 @@ def check_generate(symbol, error):
                             expr.visit(check)
 
 
-def members(scope, error):
+def members(scope, unit):
     """Visit only live generate branches and use CIRCT's generate names."""
     for sym in scope:
         if isinstance(sym, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
-            check_generate(sym, error)
+            check_generate(sym, unit)
         if isinstance(sym, sv.GenerateBlockArraySymbol):
             for block in sym.entries:
                 if not block.isUninstantiated:
-                    yield from members(block, error)
+                    yield from members(block, unit)
         elif isinstance(sym, sv.GenerateBlockSymbol):
             if not sym.isUninstantiated:
-                yield from members(sym, error)
+                yield from members(sym, unit)
         elif isinstance(sym, sv.InstanceArraySymbol):
-            yield from members(sym.elements, error)
+            yield from members(sym.elements, unit)
         else:
             yield sym
 
@@ -124,14 +131,37 @@ class Translation:
         pos = self.position(loc)
         raise Unsupported("{source}:{line}:{column}: ".format(**pos) + message)
 
+    def check_constant(self, symbol):
+        # A known value can hide a four-state operation in its definition.
+        if symbol not in self.checked_constants:
+            self.checked_constants.add(symbol)
+            definition = symbol.body if isinstance(symbol, sv.SubroutineSymbol) else symbol.initializer
+            if definition is not None:
+                definition.visit(self.require_two_state)
+
+    def require_two_state(self, node):
+        # Slang can fold e.g. (1'bx === 1'bx) to a perfectly known one.
+        # Inspect the operands as well as the result before accepting it.
+        if isinstance(node, (sv.IntegerLiteral, sv.UnbasedUnsizedIntegerLiteral)) and node.value.hasUnknown:
+            self.error(node, "Four-state X/Z literal in synthesizable logic")
+        if isinstance(node, sv.NamedValueExpression) and isinstance(node.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol)):
+            self.check_constant(node.symbol)
+            if node.symbol.value.hasUnknown():
+                self.error(node, "Four-state X/Z parameter")
+        if isinstance(node, sv.CallExpression):
+            if not node.isSystemCall:
+                self.check_constant(node.subroutine)
+            elif node.subroutineName == "$isunknown":
+                self.error(node, "Four-state X/Z test in synthesizable logic")
+
     def visit(self, instance, name):
         if name in self.units:
             # Distinct actual expressions may specialize to the same value.
             for param in instance.body.parameters:
-                self.units[name].check_constant(param)
+                self.check_constant(param)
             return self.units[name]
         moore = self.req["modules"][name]
-        syms = list(members(instance.body, self.error))
+        syms = list(members(instance.body, self))
         mod = Module(self, instance, name, syms, moore)
         self.units[name] = mod
         by_name = {port.name: port for port in instance.body.portList}
