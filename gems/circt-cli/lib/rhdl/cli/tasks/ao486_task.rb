@@ -93,17 +93,20 @@ module RHDL
           raise ArgumentError, 'AO486 import requires output_dir (--out DIR)' if output_dir.to_s.strip.empty?
 
           importer = importer_class
+          source_path = options[:source_path] || importer::DEFAULT_SOURCE_PATH
+          models = options.fetch(:models, {})
           result = importer.new(
-            source_path: options[:source_path] || importer::DEFAULT_SOURCE_PATH,
+            source_path: source_path,
             output_dir: output_dir, top: options[:top] || importer::DEFAULT_TOP,
             keep_workspace: options.fetch(:keep_workspace, false), workspace_dir: options[:workspace_dir],
-            models: options.fetch(:models, {}), progress: options[:progress] || ->(step) { puts "AO486 #{step}" }
+            models: models, progress: options[:progress] || ->(step) { puts "AO486 #{step}" }
           ).run
           raise "AO486 import failed:\n#{result.diagnostics.join("\n")}" unless result.success?
 
           if options[:report]
             path = File.expand_path(options[:report])
-            if File.symlink?(path) || result.files_written.include?(path)
+            protected_files = [File.expand_path(source_path), *models.values, *result.files_written]
+            if File.symlink?(path) || protected_files.any? { |file| File.identical?(path, file) }
               raise ArgumentError, "Invalid AO486 report destination: #{path}"
             end
 
