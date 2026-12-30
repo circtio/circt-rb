@@ -182,7 +182,7 @@ module RHDL
         @flipped = flipped
         @fields = {}
 
-        # Create wires for each field
+        # Bind each field to its component port
         setup_field_wires
       end
 
@@ -238,21 +238,12 @@ module RHDL
       private
 
       def setup_field_wires
+        # Use the flattened ports and their normal propagation rules. An
+        # aggregate input must not sample a pending edge ahead of other pins.
         @bundle_class.fields.each do |field|
-          wire_name = "#{@component.name}.#{@name}_#{field.name}"
-          wire = Wire.new(wire_name, width: field.width)
-          @fields[field.name] = wire
-
-          # Register with component based on effective direction
-          effective_dir = field_direction(field.name)
-          port_name = "#{@name}_#{field.name}".to_sym
-
-          if effective_dir == :input
-            @component.inputs[port_name] = wire
-            wire.on_change { |_| @component.propagate }
-          else
-            @component.outputs[port_name] = wire
-          end
+          port_name = :"#{@name}_#{field.name}"
+          wires = field_direction(field.name) == :input ? @component.inputs : @component.outputs
+          @fields[field.name] = wires.fetch(port_name)
         end
       end
     end
