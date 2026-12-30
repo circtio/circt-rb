@@ -147,7 +147,10 @@ module RHDL
           def instances
             @mod.fetch('instances').each do |instance, mod, params, links|
               line = "  instance :#{ident(instance)}, #{Raise.camelize(mod)}"
-              params.each { |key, value| line << ", #{ident(key)}: #{value}" }
+              params.each do |key, value|
+                binding = value.is_a?(String) ? ":#{ident(value)}" : value
+                line << ", #{ident(key)}: #{binding}"
+              end
               @lines << '' << line
               links.each do |direction, port, wire|
                 child = "[:#{ident(instance)}, :#{ident(port)}]"

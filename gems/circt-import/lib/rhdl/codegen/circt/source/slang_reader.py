@@ -171,7 +171,6 @@ class Translation:
             p = by_name.get(port["name"])
             if p is None or p.type.bitWidth != port["width"] or p.direction.name.lower() != port["direction"]:
                 self.error(instance.definition, "Slang and Moore disagree on port " + port["name"])
-            mod.port(p, port)
 
         children = {i["name"]: i for i in moore["instances"]}
         for sym in syms:
@@ -185,6 +184,11 @@ class Translation:
             mod.children.append((sym, ident, self.visit(sym, entry["module"])))
         if children:
             self.error(instance.definition, "Missing Slang instance " + next(iter(children)))
+        # Decide whether a wrapper can be resized only after checking its
+        # children, before recording symbolic widths on its own ports.
+        mod.config = mod.configuration()
+        for port in moore["ports"]:
+            mod.port(by_name[port["name"]], port)
         return mod
 
     def translate(self):

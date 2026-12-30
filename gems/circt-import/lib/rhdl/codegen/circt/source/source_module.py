@@ -54,7 +54,7 @@ class Module(Processes):
                 self.unit.check_constant(symbol)
         self.values = {p.name: numeric(p.value.value) for p in self.params}
         self.fixed_reason = None
-        self.config = self.configuration()
+        self.config = None
 
     def fixed(self, code, node):
         # Record the first failed generator check at its own source span.
@@ -68,9 +68,12 @@ class Module(Processes):
         # width. Keep generated hierarchies, memories and selected fields fixed.
         if not self.params:
             return "fixed"
-        for sym in self.symbols:
-            if isinstance(sym, sv.InstanceSymbol):
+        for sym, _, child in self.children:
+            if not self.forwards_width(sym, child):
                 return self.fixed("child_instance", sym)
+        for sym in self.symbols:
+            if self.children and isinstance(sym, sv.ProceduralBlockSymbol):
+                return self.fixed("child_instance", self.children[0][0])
             if isinstance(sym, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
                 return self.fixed("generate", sym)
             if isinstance(sym, sv.SubroutineSymbol):
@@ -103,7 +106,7 @@ class Module(Processes):
         unsafe = []
 
         def check(node):
-            if unsafe:
+            if unsafe or isinstance(node, sv.InstanceSymbol):
                 return sv.VisitAction.Skip
             if isinstance(node, sv.ElementSelectExpression):
                 unsafe.append(("bit_select", node))
@@ -139,6 +142,42 @@ class Module(Processes):
         # its effective interface. Retain the declarations in provenance.
         self.parameters = self.values.copy()
         return "reusable"
+
+    def forwards_width(self, sym, child):
+        # Use the actual at this site, not the first instance of a shared
+        # Moore specialization. Slang resolves named and positional arguments.
+        if (child.config != "reusable" or child.children or sym.arrayPath
+                or sym.definition == self.instance.definition or len(self.params) != 1 or len(child.params) != 1):
+            return False
+        parent = self.params[0]
+        formal = next(p for p in sym.body.parameters if not p.isLocalParam)
+        actual = formal.initializer
+        if (not formal.isOverridden or not isinstance(actual, sv.NamedValueExpression) or actual.symbol != parent
+                or any(str(p.declaredType.typeSyntax).strip() for p in (parent, formal))):
+            return False
+
+        # Equal widths at one elaboration do not prove equal width formulas.
+        # Permit only scalar controls and complete, identically sized words.
+        word = False
+        for conn in sym.portConnections:
+            port = conn.port
+            expr = conn.expression
+            if port.direction.name == "Out":
+                if not isinstance(expr, sv.AssignmentExpression) or not isinstance(expr.right, sv.EmptyArgumentExpression):
+                    return False
+                expr = expr.left
+            if self.whole_vector(expr):
+                expr = expr.value
+            if (not isinstance(expr, sv.NamedValueExpression) or expr.symbol not in self.symbols
+                    or not isinstance(expr.symbol, (sv.VariableSymbol, sv.NetSymbol))
+                    or expr.type.bitWidth != port.type.bitWidth or expr.type.isSigned != port.type.isSigned):
+                return False
+            dims = self.dimensions(expr.symbol), child.dimensions(port.internalSymbol)
+            if dims == (f"[{parent.name}-1:0]", f"[{formal.name}-1:0]"):
+                word = True
+            elif dims != ("", "") or port.type.bitWidth != 1:
+                return False
+        return word
 
     def dimensions(self, sym):
         # A local alias can carry the parameter even when the variable
@@ -323,7 +362,7 @@ class Module(Processes):
             else:
                 if not isinstance(expr, sv.AssignmentExpression):
                     self.fail(expr, "Expected an assignable output port connection")
-                target = expr.left
+                target = self.whole_target(expr.left)
                 if isinstance(target, sv.NamedValueExpression) and target.type.bitWidth == bits:
                     wire = self.name(target.symbol)
                     self.driver(wire, expr)
@@ -334,6 +373,8 @@ class Module(Processes):
                     self.continuous(target, value)
             links.append(("in" if incoming else "out", port.name, wire))
         overrides = child.values if child.parameters else {}
+        if self.parameters:
+            overrides = {child.params[0].name: self.params[0].name}
         self.instances.append((ident, child.module, overrides, links))
 
     def driver(self, name, node):
