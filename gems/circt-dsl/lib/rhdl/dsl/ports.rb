@@ -192,7 +192,12 @@ module RHDL
 
       # A snapshot of the instance bindings, including computed defaults.
       def parameter_values
-        self.class._parameter_defs.to_h { |name, _| [name, instance_variable_get(:"@#{name}")] }
+        # mruby ignores blocks passed to Hash#to_h and returns the defaults.
+        values = {}
+        self.class._parameter_defs.each_key do |name|
+          values[name] = instance_variable_get(:"@#{name}")
+        end
+        values
       end
 
       # Set parameter values from kwargs or use defaults from class definition
