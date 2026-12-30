@@ -38,6 +38,7 @@ class Module(Processes):
         self.arrays = {}
         self.memories = {}
         self.initial = {}
+        self.latches = set()
         self.comb = {}
         self.sequential = []
         self.writes = []
@@ -234,7 +235,22 @@ class Module(Processes):
         name = self.name(expr.value.symbol)
         index = self.expr(expr.selector)
         if name in self.memories:
-            return self.add("read", self.memories[name][1], name, index)
+            depth, bits = self.memories[name]
+            value = self.add("read", bits, name, index)
+            # A blocking write is visible to later statements in this
+            # process on the same edge. The memory ports still commit once
+            # per edge, under the original guard and in declaration order.
+            for en, addr, data in self.forwarding.get(name, ()):
+                address = self.ref(addr)
+                span = max(self.width(index), self.width(address))
+                read, written = self.resized(index, span), self.resized(address, span)
+                match = self.binary("==", 1, read, written)
+                if depth < 1 << span:
+                    valid = self.binary("ule", 1, written, self.literal(depth - 1, span))
+                    match = self.binary("&", 1, match, valid)
+                hit = self.binary("&", 1, self.ref(en), match)
+                value = self.mux(hit, self.ref(data), value)
+            return value
         items = self.arrays[name]
         selector = self.number(index)
         if selector is not None:
@@ -358,7 +374,7 @@ class Module(Processes):
                     value = self.ref(part)
                 parts.setdefault(name, []).append((offset, width, value))
                 values.insert(0, value)
-                expected += width
+                expected = offset + width
             if expected != self.widths[name]:
                 values.insert(0, self.unused_range(masks, name, expected, self.widths[name], target))
             self.driver(name, target)
@@ -489,11 +505,13 @@ class Module(Processes):
             seq["initial_values"] = {key: self.initial[key] for key in seq["assignments"] if key in self.initial}
         self.connect_fragments()
         position = self.unit.position(self.instance.definition.location)
-        startup = sorted(name for seq in self.sequential for name in seq["assignments"] if name not in self.initial)
+        startup = sorted(self.latches | {name for seq in self.sequential for name in seq["assignments"]
+                                          if name not in self.initial})
         metadata = {**position, "definition": self.instance.definition.name, "configuration": self.config,
                     **({"declared_defaults": self.original_defaults} if self.parameters else {}),
                     "parameters": self.values, "startup_unknown": startup, "locations": self.positions,
                     "instances": {n: mod for n, mod, _, _ in self.instances},
+                    **({"level_sensitive": sorted(self.latches)} if self.latches else {}),
                     **({"bindings": self.bindings} if self.bindings else {}),
                     **({"unused_bits": self.unused} if self.unused else {}),
                     "signed_ports": [n for _, n, _, signed in self.ports if signed]}

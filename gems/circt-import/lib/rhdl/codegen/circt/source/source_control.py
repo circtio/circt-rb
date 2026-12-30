@@ -19,6 +19,8 @@ class Processes(Expressions):
         self.clock = None
         self.initializing = False
         self.induction = set()
+        self.partial_targets = set()
+        self.forwarding = {}
 
     def rhs(self, target, expr):
         target = self.whole_target(target)
@@ -47,13 +49,13 @@ class Processes(Expressions):
             self.fail(target, "Expected a named packed assignment target")
         return self.name(base.symbol), index
 
-    def pieces(self, target, value):
+    def pieces(self, target, value, blocking=False):
         target = self.whole_target(target)
         if isinstance(target, sv.ConcatenationExpression):
             low = 0
             for item in reversed(target.operands):
                 width = item.type.bitWidth
-                yield from self.pieces(item, self.part(value, low, width))
+                yield from self.pieces(item, self.part(value, low, width), blocking)
                 low += width
         elif isinstance(target, sv.NamedValueExpression):
             name = self.name(target.symbol)
@@ -65,7 +67,7 @@ class Processes(Expressions):
                 name = self.name(target.value.symbol)
                 index = self.expr(target.selector)
                 if name in self.memories:
-                    self.memory_write(target, name, index, value)
+                    self.memory_write(target, name, index, value, blocking)
                     return
                 offset = self.number(index)
                 if offset is None:
@@ -79,7 +81,7 @@ class Processes(Expressions):
         else:
             self.fail(target, "Unsupported assignment target " + target.kind.name)
 
-    def memory_write(self, target, name, index, value):
+    def memory_write(self, target, name, index, value, blocking):
         if self.initializing:
             offset = self.number(index)
             word = self.number(value)
@@ -101,6 +103,8 @@ class Processes(Expressions):
                 self.comb[wire] = data
             wires.append(wire)
         self.writes.append((name, self.clock, *wires))
+        if blocking:
+            self.forwarding.setdefault(name, []).append(wires)
 
     def insert(self, prior, low, width, value):
         bits = self.width(prior)
@@ -135,11 +139,12 @@ class Processes(Expressions):
             dest = self.pending if expr.isNonBlocking else self.reads
         else:
             self.fail(expr, "Expected an assignment")
-        for name, low, width, fragment in self.pieces(target, value):
+        for name, low, width, fragment in self.pieces(target, value, blocking=dest is self.reads):
             bits = self.widths[name]
             if low == 0 and width == bits:
                 self.assigned[name] = -1
             else:
+                self.partial_targets.add(name)
                 if not isinstance(low, tuple):
                     self.assigned[name] = self.assigned.get(name, 0) | (((1 << width) - 1) << low)
                 old = dest.get(name)
@@ -175,19 +180,58 @@ class Processes(Expressions):
         for name, mask in taken[2].items():
             self.assigned[name] = mask & other[2].get(name, 0)
 
+    def case_match(self, selector, expr, mode):
+        """Only ignore wildcard positions in constant case items.
+
+        A selector still goes through the ordinary two-state expression
+        reader. X/Z in data, arithmetic and four-state tests stay errors.
+        """
+        if mode == "Normal":
+            return self.binary("==", 1, selector, self.expr(expr))
+        ctx = sv.ASTContext(self.instance.body, sv.LookupLocation.max)
+        constant = expr.eval(sv.EvalContext(ctx))
+        if not constant or not constant.hasUnknown():
+            return self.binary("==", 1, selector, self.expr(expr))
+
+        def label(part):
+            if isinstance(part, sv.NamedValueExpression):
+                self.unit.require_two_state(part)
+            elif isinstance(part, sv.ConversionExpression) and part.isImplicit:
+                return
+            elif not isinstance(part, (sv.IntegerLiteral, sv.UnbasedUnsizedIntegerLiteral,
+                                       sv.ConcatenationExpression)):
+                self.fail(part, "Expected a literal wildcard pattern")
+
+        expr.visit(label)
+        bits = expr.type.bitWidth
+        pattern = constant.value
+        if (not isinstance(pattern, sv.SVInt) or bits != self.width(selector) or self.parameters
+                or (mode == "WildcardJustZ" and pattern.countXs())):
+            self.fail(expr, "Expected a fixed-width wildcard pattern without casez X bits")
+        mask = data = 0
+        for i in range(bits):
+            if not pattern[i].isUnknown:
+                mask |= 1 << i
+                data |= int(pattern[i]) << i
+        if not mask:
+            return self.literal(1, 1)
+        masked = self.binary("&", bits, selector, self.literal(mask, bits))
+        return self.binary("==", 1, masked, self.literal(data, bits))
+
     def case(self, stmt, selector, index=0):
-        if stmt.condition.name != "Normal":
-            self.fail(stmt, "Four-state wildcard case requires explicit two-state masks")
+        mode = stmt.condition.name
+        if mode not in ("Normal", "WildcardXOrZ", "WildcardJustZ"):
+            self.fail(stmt, "Unsupported case condition " + mode)
         if index == len(stmt.items):
             return self.statement(stmt.defaultCase)
         item = stmt.items[index]
-        if index == len(stmt.items) - 1 and stmt.defaultCase is None:
+        if mode == "Normal" and index == len(stmt.items) - 1 and stmt.defaultCase is None:
             values = {self.number(self.expr(e)) for group in stmt.items for e in group.expressions}
             if None not in values and len(values) == 1 << stmt.expr.type.bitWidth:
                 return self.statement(item.stmt)
         match = self.literal(0, 1)
         for expr in item.expressions:
-            match = self.binary("|", 1, match, self.binary("==", 1, selector, self.expr(expr)))
+            match = self.binary("|", 1, match, self.case_match(selector, expr, mode))
         self.fork(match, lambda: self.statement(item.stmt), lambda: self.case(stmt, selector, index + 1))
 
     def declare_local(self, sym):
@@ -270,6 +314,14 @@ class Processes(Expressions):
             # A literal can have a symbolic width. Keep '1 as -1 so every
             # bit is set even for a new, wider parameterization.
             return node[3] if len(node) == 4 else node[2]
+        if node[0] == "repeat":
+            _, width, part, count = node
+            unit = self.number(part)
+            if unit is not None:
+                if isinstance(count, int):
+                    return unit * (((1 << width) - 1) // ((1 << self.width(part)) - 1))
+                if self.width(part) == 1:
+                    return -unit
         return None
 
     def reset_test(self, value, reset, low):
@@ -344,8 +396,9 @@ class Processes(Expressions):
             elif not isinstance(control, sv.ImplicitEventControl):
                 self.fail(sym, "Unsupported event control")
             stmt = stmt.stmt
-        if not events and proc["kind"] != "always_comb":
-            self.fail(sym, "Expected always_comb or a clocked process")
+        explicit_hold = proc["kind"] == "always_latch"
+        if not events and not explicit_hold and proc["kind"] != "always_comb":
+            self.fail(sym, "Expected always_comb, always_latch or a clocked process")
         edges = [e["edge"] for e in proc["events"]]
         if edges != ["any_change" if e.edge.name == "None_" else e.edge.name.lower() for e in events]:
             self.fail(sym, "Slang and Moore disagree on clock edges")
@@ -379,10 +432,15 @@ class Processes(Expressions):
             expected = self.negate(self.ref(reset)) if low else self.ref(reset)
             if isinstance(stmt, sv.ConditionalStatement) and self.reset_test(self.condition(stmt.conditions), reset, low):
                 self.statement(stmt.ifTrue)
-                values = {name: self.reset_value(value) for name, value in self.pending.items()}
-                if None in values.values() or self.reads:
+                if self.pending.keys() & self.reads.keys():
+                    self.fail(sym, "Mixed blocking and non-blocking assignments during asynchronous reset")
+                reset_updates = {**self.reads, **self.pending}
+                values = {name: self.reset_value(value) for name, value in reset_updates.items()}
+                if None in values.values():
                     self.fail(sym, "Asynchronous reset values must be constant")
-                self.pending, self.assigned = {}, {}
+                # The data path starts from the pre-edge state, not from the
+                # temporary values assigned in the alternative reset branch.
+                self.reads, self.pending, self.assigned = {}, {}, {}
                 self.guard = self.negate(expected)
                 stmt = stmt.ifFalse
             elif isinstance(stmt, sv.ExpressionStatement) and isinstance(stmt.expr, sv.AssignmentExpression):
@@ -421,7 +479,15 @@ class Processes(Expressions):
         if not self.clock:
             for name in updates:
                 if not self.complete(name):
-                    self.fail(sym, "Inferred latch on " + name)
+                    if not explicit_hold:
+                        self.fail(sym, "Inferred latch on " + name)
+                    # fork() supplies an unchanged reference on the closed
+                    # path. A masked write would require bit-wise storage.
+                    if name in self.partial_targets:
+                        self.fail(sym, "Partial write to transparent latch " + name)
+                    if name in self.initial:
+                        self.fail(sym, "Initial value on transparent latch " + name)
+                    self.latches.add(name)
             self.comb.update(updates)
         elif updates:
             if "reset" in seq:

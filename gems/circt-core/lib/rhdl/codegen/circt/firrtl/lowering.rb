@@ -43,12 +43,14 @@ module RHDL
             Attributes.apply(hw)
           end
 
-          # A local view treats instance results as signal sources. Inline a
-          # separate copy to expose loops crossing instance ports to the same
-          # SSA cycle validator. Preserve the original hierarchy for callers.
+          # Check local holds first. Only inline a separate copy for the
+          # exact SSA checker if there may be feedback across instances.
           def validate_latches!(design)
             design.typed_modules
             return if design.hierarchy.one?
+
+            require_relative 'feedback'
+            return if Feedback.independent?(design.execution_hierarchy)
 
             flags = ['--hw-flatten-modules=hw-inline-all hw-inline-public hw-inline-with-state',
                      '--mlir-print-debuginfo', '--mlir-disable-threading']

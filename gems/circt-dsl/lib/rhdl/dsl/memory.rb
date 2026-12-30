@@ -121,13 +121,14 @@ module RHDL
 
       # Memory definition for RAM/ROM
       class MemoryDef
-        attr_reader :name, :depth, :width, :initial_values
+        attr_reader :name, :depth, :width, :initial_values, :explicit_initial
         attr_reader :write_ports, :sync_read_ports, :async_read_ports
 
         def initialize(name, depth:, width:, initial_values: nil)
           @name = name
           @depth = depth
           @width = width
+          @explicit_initial = !initial_values.nil? && !initial_values.empty?
           @initial_values = initial_values || Array.new(depth, 0)
           @write_ports = []
           @sync_read_ports = []

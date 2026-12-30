@@ -22,7 +22,7 @@ def show_help
       export        Export components to Verilog or FIRRTL
       import        Import Verilog, FIRRTL, mixed HDL or MLIR into Ruby
       gates         Gate-level synthesis
-      examples      Run example emulators (mos6502, apple2, gameboy, riscv, ao486, sparc64)
+      examples      Run example emulators and hardware import projects
       disk          Disk image utilities for Apple II
       generate      Generate all output files (diagrams + HDL exports)
       clean         Clean all generated files
@@ -417,7 +417,7 @@ def show_examples_help
   puts <<~HELP
     Usage: #{command_name} examples <subcommand> [options]
 
-    Run example emulators.
+    Run example emulators and hardware import projects.
 
       Subcommands:
         mos6502       MOS 6502 ISA emulator (fast, behavioral simulation)
@@ -426,6 +426,8 @@ def show_examples_help
         riscv         RISC-V ISA emulator (with xv6 and interactive debugger support)
         ao486         AO486 CIRCT import/parity workflow
         sparc64       SPARC64 CIRCT import workflow
+        sparc-t1      Eight-core OpenSPARC T1 import and Sun diagnostics
+        riscv-mini    Berkeley Chisel RISC-V core import and program tests
 
       Examples:
         #{command_name} examples mos6502 --demo
@@ -436,6 +438,8 @@ def show_examples_help
         #{command_name} examples riscv --xv6
         #{command_name} examples ao486 import --out examples/ao486/import
         #{command_name} examples sparc64 import
+        #{command_name} examples sparc-t1 verify
+        #{command_name} examples riscv-mini check
 
     Run '#{command_name} examples <subcommand> --help' for more information.
   HELP
@@ -651,6 +655,9 @@ def handle_examples(args)
     handle_examples_ao486(args)
   when 'sparc64'
     handle_examples_sparc64(args)
+  when 'sparc-t1', 'riscv-mini'
+    script = RHDL::CLI::Config.example_file!("#{subcommand.tr('-', '_')}/bin/#{subcommand}")
+    exec(script, *args)
   when '-h', '--help', 'help', nil
     show_examples_help
     exit 0

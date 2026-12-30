@@ -489,9 +489,11 @@ module RHDL
           # Generate Memory IR nodes
           mem_defs.each do |mem_name, mem_def|
             initial = memory_data.fetch(mem_name, mem_def.initial_values)
+            explicit = mem_def.explicit_initial
             if mem_defs.size == 1 && !memory_data.key?(mem_name) && parameters[:contents].is_a?(Array)
               initial = initial.dup
               contents = parameters[:contents].first(mem_def.depth)
+              explicit ||= !contents.empty?
               initial[0, contents.size] = contents
             end
             memories << RHDL::Codegen::CIRCT::IR::Memory.new(
@@ -500,7 +502,10 @@ module RHDL
               width: mem_def.width,
               read_ports: [],
               write_ports: [],
-              initial_data: initial&.dup
+              # Ruby simulation allocates even an uninitialized memory as
+              # zeros. Only an explicit image or changed data specifies RTL
+              # power-up contents. Preserve that distinction through FIRRTL.
+              initial_data: (initial.dup if explicit || initial&.any? { |word| !word.to_i.zero? })
             )
           end
 

@@ -94,7 +94,7 @@ module RHDL
           # register as an inline preset. Word zero occupies the low bits.
           def initial_image(mem)
             words = Array(mem.initial_data).first(mem.depth)
-            return if words.all? { |value| value.to_i.zero? }
+            return if words.empty?
 
             mask = (1 << mem.width) - 1
             words.reverse_each.map { |v| (v.to_i & mask).to_s(2).rjust(mem.width, '0') }.join.to_i(2)

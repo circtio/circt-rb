@@ -302,9 +302,23 @@ module RHDL
         # each other. Following all of a concat's inputs would create a
         # false cycle. Resolve only the operands touched by this slice.
         def extract(id, low, width)
+          source = id
           op = @producers[id]
+          # Flattening inserts named wires between producer and consumer.
+          # Look through aliases only to find a concat, retaining names
+          # when the original bus still needs an ordinary slice.
+          if op&.name == 'hw.wire'
+            visited = {}
+            while op&.name == 'hw.wire'
+              unsupported(op, 'combinational cycle through wire') if visited[id]
+
+              visited[id] = true
+              id = op.operands.first
+              op = @producers[id]
+            end
+          end
           unless op&.name == 'comb.concat'
-            return IR::Slice.new(base: value(id), range: low..(low + width - 1), width: width)
+            return IR::Slice.new(base: value(source), range: low..(low + width - 1), width: width)
           end
 
           key = [id, low, width]
