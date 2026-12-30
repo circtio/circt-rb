@@ -16,18 +16,50 @@ except (ImportError, importlib.metadata.PackageNotFoundError):
 from source_module import Module, Unsupported
 
 
-def members(scope):
+def check_generate(symbol, error):
+    # The elaborated AST retains the selected blocks, not their predicates.
+    # Inspect only the controlling syntax, never an inactive branch body.
+    def check(token):
+        if not isinstance(token, sv.Token):
+            return
+        value = token.value
+        if (isinstance(value, sv.SVInt) and value.hasUnknown
+                or isinstance(value, sv.logic_t) and value.isUnknown
+                or token.kind == sv.TokenKind.SystemIdentifier and token.rawText == "$isunknown"):
+            error(token, "Four-state X/Z in generate selection")
+
+    node = symbol.syntax
+    if isinstance(node, sv.LoopGenerateSyntax):
+        for expr in (node.initialExpr, node.stopExpr, node.iterationExpr):
+            expr.visit(check)
+    elif node:
+        parent = node.parent
+        if isinstance(parent, (sv.ElseClauseSyntax, sv.CaseItemSyntax)):
+            parent = parent.parent
+        if isinstance(parent, (sv.IfGenerateSyntax, sv.CaseGenerateSyntax)):
+            parent.condition.visit(check)
+        if isinstance(parent, sv.CaseGenerateSyntax):
+            for item in parent.items:
+                if isinstance(item, sv.StandardCaseItemSyntax):
+                    for expr in item.expressions:
+                        if isinstance(expr, sv.ExpressionSyntax):
+                            expr.visit(check)
+
+
+def members(scope, error):
     """Visit only live generate branches and use CIRCT's generate names."""
     for sym in scope:
+        if isinstance(sym, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
+            check_generate(sym, error)
         if isinstance(sym, sv.GenerateBlockArraySymbol):
             for block in sym.entries:
                 if not block.isUninstantiated:
-                    yield from members(block)
+                    yield from members(block, error)
         elif isinstance(sym, sv.GenerateBlockSymbol):
             if not sym.isUninstantiated:
-                yield from members(sym)
+                yield from members(sym, error)
         elif isinstance(sym, sv.InstanceArraySymbol):
-            yield from members(sym.elements)
+            yield from members(sym.elements, error)
         else:
             yield sym
 
@@ -49,6 +81,10 @@ class Translation:
             self.driver.reportDiagnostics(True)
             raise Unsupported("Slang elaboration failed")
         self.top, = root.topInstances
+        # Slang retains a top parameter's declared initializer even when
+        # -G supplied the value. The Ruby caller only accepts integer -G.
+        overrides = {opt[2:].partition("=")[0] for opt in request["options"] if opt.startswith("-G")}
+        self.checked_constants = {p for p in self.top.body.parameters if p.name in overrides}
         self.units = {}
         self.notices = {}
 
@@ -90,9 +126,12 @@ class Translation:
 
     def visit(self, instance, name):
         if name in self.units:
+            # Distinct actual expressions may specialize to the same value.
+            for param in instance.body.parameters:
+                self.units[name].check_constant(param)
             return self.units[name]
         moore = self.req["modules"][name]
-        syms = list(members(instance.body))
+        syms = list(members(instance.body, self.error))
         mod = Module(self, instance, name, syms, moore)
         self.units[name] = mod
         by_name = {port.name: port for port in instance.body.portList}
