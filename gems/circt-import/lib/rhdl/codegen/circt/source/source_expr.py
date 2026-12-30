@@ -183,16 +183,28 @@ class Expressions:
             self.fail(conditions[0].expr, "Pattern matching is unsupported")
         return self.truth(self.expr(conditions[0].expr))
 
+    def check_constant(self, symbol):
+        # A known value can hide a four-state operation in its definition.
+        if symbol not in self.unit.checked_constants:
+            self.unit.checked_constants.add(symbol)
+            definition = symbol.body if isinstance(symbol, sv.SubroutineSymbol) else symbol.initializer
+            if definition is not None:
+                definition.visit(self.require_two_state)
+
     def require_two_state(self, node):
         # Slang can fold e.g. (1'bx === 1'bx) to a perfectly known one.
         # Inspect the operands as well as the result before accepting it.
         if isinstance(node, (sv.IntegerLiteral, sv.UnbasedUnsizedIntegerLiteral)) and node.value.hasUnknown:
             self.fail(node, "Four-state X/Z literal in synthesizable logic")
         if isinstance(node, sv.NamedValueExpression) and isinstance(node.symbol, (sv.ParameterSymbol, sv.EnumValueSymbol)):
+            self.check_constant(node.symbol)
             if node.symbol.value.hasUnknown():
                 self.fail(node, "Four-state X/Z parameter")
-        if isinstance(node, sv.CallExpression) and node.isSystemCall and node.subroutineName == "$isunknown":
-            self.fail(node, "Four-state X/Z test in synthesizable logic")
+        if isinstance(node, sv.CallExpression):
+            if not node.isSystemCall:
+                self.check_constant(node.subroutine)
+            elif node.subroutineName == "$isunknown":
+                self.fail(node, "Four-state X/Z test in synthesizable logic")
 
     def named_literal(self, sym, width):
         # Preserve module-local encodings, including directly referenced
@@ -262,8 +274,7 @@ class Expressions:
             if isinstance(sym, sv.ParameterSymbol) and sym.name in self.parameters:
                 return self.add("parameter", size, sym.name)
             if isinstance(sym, (sv.ParameterSymbol, sv.EnumValueSymbol)):
-                if sym.value.hasUnknown():
-                    self.fail(expr, "Four-state X/Z parameter")
+                self.require_two_state(expr)
                 named = self.named_literal(sym, width)
                 return named if named is not None else self.literal(int(sym.value.value), width)
             name = self.name(sym)

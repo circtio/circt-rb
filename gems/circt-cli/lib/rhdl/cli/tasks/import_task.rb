@@ -106,7 +106,11 @@ module RHDL
             import_diagnostics: report.diagnostics.map { |d| diagnostic_to_hash(d) },
             raise_diagnostics: extra.map { |d| diagnostic_to_hash(d) }
           }
-          path = options[:report] || File.join(out_dir, 'import_report.json')
+          path = options[:report] ? File.expand_path(options[:report]) : File.join(out_dir, 'import_report.json')
+          if File.symlink?(path) || raised.any? { |file| File.identical?(path, file) }
+            raise ArgumentError, "Invalid import report destination: #{path}"
+          end
+
           write_source_artifact(path, input, JSON.pretty_generate(payload))
           puts "Wrote import report: #{path}"
           raise ArgumentError, "Source import failed. See #{path}" unless success
