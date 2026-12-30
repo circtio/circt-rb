@@ -363,6 +363,36 @@ class Processes(Expressions):
                 return procs.pop(i)
         self.fail(sym, "Missing typed Moore process at this location")
 
+    def sensitivity(self, events):
+        """Track signals and fixed selections that can trigger this procedure."""
+        pins = {}
+        for event in events:
+            expr = event.expr
+            if event.iffCondition:
+                self.fail(expr, "Conditional event in a sensitivity list")
+            if isinstance(expr, sv.NamedValueExpression):
+                pins[self.name(expr.symbol)] = -1
+                continue
+            if (isinstance(expr, (sv.ElementSelectExpression, sv.RangeSelectExpression))
+                    and not expr.value.type.isUnpackedArray and not self.parameters):
+                name, index = self.packed_target(expr)
+                offset = self.number(index)
+                if offset is not None and 0 <= offset <= self.widths[name] - expr.type.bitWidth:
+                    pins[name] = pins.get(name, 0) | (((1 << expr.type.bitWidth) - 1) << offset)
+                    continue
+            self.fail(expr, "Expected a signal or fixed slice in the sensitivity list")
+        return pins
+
+    def check_sensitivity(self, sym, pins, updates):
+        # Follow the final expressions, not the LHS or overwritten values.
+        # This includes guarded reads, blocking temporaries and inlined functions.
+        reads = self.signal_reads(list(updates.values()), {}, memories=True)
+        for name, bits in reads.items():
+            if bits < 0 and isinstance(self.widths.get(name), int):
+                bits = (1 << self.widths[name]) - 1
+            if bits & ~pins.get(name, 0):
+                self.fail(sym, "Incomplete sensitivity list for " + name)
+
     def process(self, sym, procs):
         self.begin()
         stmt = sym.body
@@ -402,9 +432,9 @@ class Processes(Expressions):
         edges = [e["edge"] for e in proc["events"]]
         if edges != ["any_change" if e.edge.name == "None_" else e.edge.name.lower() for e in events]:
             self.fail(sym, "Slang and Moore disagree on clock edges")
+        sensitivity = None
         if events and set(edges) == {"any_change"}:
-            # An explicit combinational sensitivity list has the same RTL
-            # meaning as @* provided all paths assign every output bit.
+            sensitivity = self.sensitivity(events)
             events = []
         for event in events:
             if event.iffCondition or not isinstance(event.expr, sv.NamedValueExpression):
@@ -488,6 +518,8 @@ class Processes(Expressions):
                     if name in self.initial:
                         self.fail(sym, "Initial value on transparent latch " + name)
                     self.latches.add(name)
+            if sensitivity is not None:
+                self.check_sensitivity(sym, sensitivity, updates)
             self.comb.update(updates)
         elif updates:
             if "reset" in seq:

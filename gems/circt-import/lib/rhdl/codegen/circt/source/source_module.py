@@ -332,6 +332,9 @@ class Module(Processes):
         for _, *pins in self.writes:
             masks.update({pin: -1 for pin in pins})
         roots.extend(value for entries in self.fragments.values() for _, _, value, _ in entries)
+        return self.signal_reads(roots, masks)
+
+    def signal_reads(self, roots, masks, memories=False):
         visited = set()
         while roots:
             key = roots.pop()
@@ -347,6 +350,8 @@ class Module(Processes):
             elif op in ("part", "repeat"):
                 roots.append(args[0])
             elif op == "read":
+                if memories:
+                    masks[args[0]] = -1
                 roots.append(args[1])
             elif op not in ("literal", "parameter"):
                 roots.extend(args)
