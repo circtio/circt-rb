@@ -8,15 +8,19 @@ module RHDL
         # disjoint ranges without forming a hardware loop. Resolve just
         # the affected wiring before submitting the circuit to firtool.
         class PackedWiring
-          def self.resolve!(assigns, widths)
+          def self.resolve!(assigns, widths, instances: [], modules: {})
             return unless assigns.each_value.any? { |node| node.is_a?(IR::Concat) || node.is_a?(IR::Slice) || node.is_a?(IR::Resize) }
+
+            # The aliases are analysis edges only. Instance outputs still
+            # have exactly one driver and remain visible to probes.
+            wires = instances.empty? ? assigns : assigns.merge(buffer_links(instances, modules, widths))
 
             # Remove acyclic inputs first. A packed connection can be many
             # thousands of aliases away from the bus that references it.
             uses = Hash.new { |hash, source| hash[source] = [] }
             waiting = {}
-            assigns.each do |key, node|
-              sources = references(node, assigns)
+            wires.each do |key, node|
+              sources = references(node, wires)
               sources.each { |name| uses[name] << key }
               waiting[key] = sources.size
             end
@@ -28,8 +32,64 @@ module RHDL
             end
             return if waiting.empty?
 
-            new(assigns.slice(*waiting.keys), widths).resolve_into(assigns)
+            new(wires.slice(*waiting.keys), widths).resolve_into(assigns)
           end
+
+          # A structural repeater can sit between two packed buses. Follow
+          # only a direct, width-preserving input to output assignment of a
+          # stateless leaf. Never substitute through logic or a register.
+          def self.buffer_links(instances, modules, widths)
+            links = {}
+            driven = Set.new
+            definitions = {}
+            instances.each do |instance|
+              child = modules.fetch(instance.module_name.to_s)
+              outputs = definitions[child] ||= buffer_outputs(child)
+              bindings = nil
+              instance.connections.each do |conn|
+                port = conn.port_name.to_s
+                next unless outputs.key?(port) && conn.signal
+
+                target = conn.signal.to_s
+                unless driven.add?(target)
+                  links.delete(target)
+                  next
+                end
+                source = outputs[port]
+                next unless source && widths[target] == source.width
+
+                bindings ||= instance.connections.to_h { |c| [c.port_name.to_s, c.signal] }
+                name = bindings[source.name.to_s]
+                next unless name && widths[name.to_s] == source.width
+
+                links[target] = IR::Signal.new(name: name, width: source.width)
+              end
+            end
+            links
+          end
+
+          # Keep non-buffer outputs in the map too. A second driver makes a
+          # parent net ambiguous even when only one driver is a repeater.
+          def self.buffer_outputs(child)
+            inputs, outputs = child.ports.partition { |p| p.direction.to_s == 'in' }
+            links = outputs.to_h { |port| [port.name.to_s, nil] }
+            return links unless child.instances.empty? && child.processes.empty? && child.memories.empty? && child.regs.empty?
+
+            sources = inputs.to_h { |port| [port.name.to_s, port] }
+            drivers = child.assigns.group_by { |a| a.target.to_s }
+            outputs.each do |output|
+              values = drivers[output.name.to_s]
+              next unless values&.one?
+
+              expr = values.first.expr
+              next unless expr.is_a?(IR::Signal) && expr.width == output.width
+
+              source = sources[expr.name.to_s]
+              links[output.name.to_s] = source if source&.width == output.width
+            end
+            links
+          end
+          private_class_method :buffer_links, :buffer_outputs
 
           # Stop at logic operations. Their inputs remain subject to the
           # compiler's ordinary combinational and sequential checks.

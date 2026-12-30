@@ -114,7 +114,7 @@ module RHDL
             @processes = @mod.processes + @mod.sync_read_ports.map { |port| clocked_memory_read(port) }
             prepare_state
             prepare_assignments(latches)
-            PackedWiring.resolve!(@assigns, @widths)
+            PackedWiring.resolve!(@assigns, @widths, instances: @mod.instances, modules: @lookup)
             prepare_expressions
             prepare_memories
 
