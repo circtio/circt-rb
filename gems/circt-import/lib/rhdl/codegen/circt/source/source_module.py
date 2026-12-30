@@ -4,7 +4,7 @@ import re
 import pyslang as sv
 
 from source_control import Processes
-from source_expr import Unsupported
+from source_expr import Unsupported, sign_cast
 
 
 def identifier(value):
@@ -88,8 +88,10 @@ class Module(Processes):
         unsafe = []
 
         def check(node):
-            if isinstance(node, (sv.ElementSelectExpression, sv.ForLoopStatement, sv.CallExpression,
+            if isinstance(node, (sv.ElementSelectExpression, sv.ForLoopStatement,
                                  sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
+                unsafe.append(node)
+            if isinstance(node, sv.CallExpression) and not sign_cast(node):
                 unsafe.append(node)
             if isinstance(node, sv.RangeSelectExpression) and not self.whole_vector(node):
                 unsafe.append(node)
