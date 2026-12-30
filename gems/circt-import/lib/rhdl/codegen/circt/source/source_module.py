@@ -198,9 +198,11 @@ class Module(Processes):
                 return None
             decl = alias.targetType
         syntax = decl.typeSyntax
-        if isinstance(syntax, (sv.StructUnionTypeSyntax, sv.EnumTypeSyntax)):
+        # type(expr) and other indirect types can hide a changing width
+        # even when there are no packed dimensions at the use site.
+        if not isinstance(syntax, (sv.ImplicitTypeSyntax, sv.IntegerTypeSyntax)):
             return None
-        return re.sub(r"\s+", "", str(getattr(syntax, "dimensions", "")))
+        return re.sub(r"\s+", "", str(syntax.dimensions))
 
     def whole_vector(self, expr):
         if not isinstance(expr, sv.RangeSelectExpression) or expr.selectionKind.name != "Simple":
