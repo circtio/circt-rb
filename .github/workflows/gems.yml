@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: 932e219c4702616ffc79b5bd2c11f1d3fe4c5324
+          ref: 7bdc3ff335e936cc8358b6f241d92bd0bbf01e88
           path: circt-host
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: 932e219c4702616ffc79b5bd2c11f1d3fe4c5324
+          ref: 7bdc3ff335e936cc8358b6f241d92bd0bbf01e88
           path: circt-host
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
