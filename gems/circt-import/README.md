@@ -32,6 +32,13 @@ For VHDL or a version 1 mixed-language manifest use `frontend: :mixed`.
 The native compiler runs GHDL for VHDL inputs only. Both compilation
 paths return a verified design for simulation. Neither requires Python.
 
+The pinned direct Verilog reader can drop an initializer on an ANSI
+output declaration such as `output reg q = 1'b1`. Compilation reports
+this when Moore identifies the declaration in the primary source.
+For includes and macros, use `from_source` and
+`CIRCT::Raise.to_components` to preserve that initializer, or use an
+explicit `initial q = 1'b1` block for direct compilation.
+
 Use the same SDK version for all CIRCT Ruby packages. See the
 [SDK guide](https://github.com/circtio/circt-rb)
 for development setup, examples and compiler prerequisites.
