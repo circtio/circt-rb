@@ -11,7 +11,7 @@ module RHDL
       # The native core owns verified bytecode, fingerprints and their
       # bounded cache. Standalone tool discovery also works before it is built.
       module Verifier
-        RELEASE = 'firtool-1.143.0'
+        RELEASE = 'firtool-1.162.0'
         Verified = Struct.new(:fingerprint, :bytecode)
         @checked = {}
         @lock = Mutex.new

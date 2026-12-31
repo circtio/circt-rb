@@ -17,6 +17,13 @@ module RHDL
 
         DEFAULT_VERILOG_IMPORT_TOOL = 'circt-verilog'
         DEFAULT_VERILOG_EXPORT_TOOL = 'firtool'
+        # Icarus cannot elaborate the optimized SystemVerilog assignment
+        # patterns. Initialize registers in a block to avoid sampling a wire
+        # before its continuous assignment has run at time zero.
+        ICARUS_EXPORT_ARGS = [
+          '--disable-opt',
+          '--hw-pass-plugin=lower-seq-to-sv{emit-preset-as-inline-init=false}'
+        ].freeze
         DEFAULT_FIRTOOL_LOWERING_OPTIONS = 'disallowMuxInlining,disallowPortDeclSharing,disallowLocalVariables,locationInfoStyle=none,omitVersionComment'
         DEFAULT_VHDL_IMPORT_TOOL = 'ghdl'
         DEFAULT_ARC_FLATTEN_PIPELINE = 'builtin.module(hw-flatten-modules{hw-inline-public hw-inline-with-state})'

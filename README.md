@@ -86,13 +86,12 @@ plain `ruby` after installing the bundle. It needs no CIRCT or Rust toolchain.
 ## Compile and simulate
 
 Install the shared-library distribution of
-[firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
+[firtool-1.162.0](https://github.com/llvm/circt/releases/tag/firtool-1.162.0)
 and put its `bin` on PATH. Set `CIRCT_ROOT` to the unpacked prefix. The full
 workspace also provides `bundle exec rake deps:circt` from its root. Install
 stable Rust and Cargo for source builds. The RTL backends also use a C++17
-compiler. On Apple Silicon, install Rosetta and run
-`rustup target add x86_64-apple-darwin`. The client library stays native,
-and the isolated workers use the Intel CIRCT distribution.
+compiler. On macOS 15 or later use the Apple Silicon shared archive.
+Intel Macs require an x86-64 shared build from the pinned sources.
 
 A local platform gem can bundle the library and its three worker programs.
 It still needs the pinned CIRCT installation. These commands build and

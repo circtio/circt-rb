@@ -228,7 +228,7 @@ def handle_import(args)
       Set CIRCT_SLANG_PYTHON to the Python interpreter with pyslang installed.
       FIRRTL mode reads elaborated FIRRTL or CHIRRTL before lowering.
       Mixed VHDL projects use GHDL. Use --mode circt for existing MLIR.
-      Compiling a design requires CIRCT firtool-1.143.0.
+      Compiling a design requires CIRCT firtool-1.162.0.
 
       Examples:
         #{command_name} import --mode verilog --input ./cpu.v --out ./generated

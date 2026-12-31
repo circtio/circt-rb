@@ -113,6 +113,18 @@ module RHDL
           [report, wrapper ? design.wrap(&wrapper) : design]
         end
 
+        # Preserve the exact input and real generator locations. Interactive
+        # definitions such as (irb) have locations without files on disk.
+        def self.from_typed_firrtl(text, top:, files:)
+          sources = files.select { |path| File.file?(path) }.to_h do |path|
+            [path, Digest::SHA256.file(path).hexdigest]
+          end
+          design = allocate
+          design.send(:initialize_verified, nil, top, nil, nil, firrtl: text.freeze, sources: sources,
+                      provenance: { 'frontend' => 'ruby', 'construction' => 'circt.construction.v2', 'lowering' => 'firrtl' })
+          design
+        end
+
         def self.from_firrtl(text, top: nil, allow_latches: false)
           raise ArgumentError, 'Expected FIRRTL source text' unless text.is_a?(String)
 
@@ -143,6 +155,9 @@ module RHDL
         end
 
         def self.from_instance(component, top_name: nil, fresh: false)
+          if defined?(::CIRCT::TypedRawComponent) && component.is_a?(::CIRCT::TypedRawComponent)
+            return component.to_circt_design(top_name: top_name, fresh: fresh)
+          end
           klass = component.class
           unless klass.respond_to?(:to_circt_design)
             raise ArgumentError, "Unsupported component for CIRCT compilation: #{klass}"

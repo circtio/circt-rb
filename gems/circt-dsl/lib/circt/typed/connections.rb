@@ -1,0 +1,183 @@
+# frozen_string_literal: true
+
+module CIRCT
+  module Typed
+    class Definition
+      # Keep the same nested control structure for native last-connect
+      # resolution. The reference model indexes writes by destination.
+      class Conditional
+        def initialize(owner, statement, guards)
+          @owner, @statement, @guards = owner, statement, guards
+        end
+
+        def otherwise(&block)
+          raise Error, 'Duplicate otherwise branch' unless @statement[:otherwise].empty?
+          @owner.in_branch(@statement, false, guards: @guards, &block)
+        end
+
+        def elsewhen(cond, &block)
+          otherwise { when_(cond, &block) }
+        end
+      end
+
+      def when_(cond, &block)
+        cond = owned(cond)
+        raise Error, "Expected Bool condition, got #{cond.type.inspect}" unless cond.type.integer? && cond.width == 1
+        stmt = { op: :when, cond: cond.id, then: [], otherwise: [], loc: origin }
+        @current << stmt
+        in_branch(stmt, true, &block)
+        Conditional.new(self, stmt, @branches)
+      end
+
+      def in_branch(stmt, test, guards: @branches, &block)
+        previous, outer = @current, @branches
+        @current = stmt.fetch(test ? :then : :otherwise)
+        @branches = guards + [[stmt[:cond], test]]
+        instance_exec(&block)
+      ensure
+        @branches = outer
+        @current = previous
+      end
+
+      def switch(value, &block)
+        previous = @switch
+        @switch = [owned(value), nil, {}]
+        instance_exec(&block)
+      ensure
+        @switch = previous
+      end
+
+      def on(*choices, &block)
+        raise Error, 'Use on inside switch with at least one case' unless @switch && !choices.empty?
+        value, prior, seen = @switch
+        matches = choices.map do |label|
+          raise Error, "Duplicate case #{label.inspect}" if seen.key?(label)
+          seen[label] = true
+          label.respond_to?(:matches?) ? label.matches?(value) : value == label
+        end.reduce(:|)
+        @switch[1] = prior ? prior.elsewhen(matches, &block) : when_(matches, &block)
+      end
+
+      def default(&block)
+        raise Error, 'Use default after a switch case' unless @switch && @switch[1]
+        @switch[1].otherwise(&block)
+      end
+
+      def connect(dst, src, mode: :bulk)
+        owned(dst)
+        src = coerce_value(src, dst.type)
+        raise Error, "Invalid connection mode #{mode}" unless %i[bulk mono aligned flipped].include?(mode)
+        check_types(dst.type, src.type)
+        if dst.type.aggregate?
+          dst.type.each_leaf do |path, _, reverse|
+            next if (mode == :aligned && reverse) || (mode == :flipped && !reverse)
+            a = path.reduce(dst, :[])
+            b = path.reduce(src, :[])
+            if mode != :mono
+              # Orientation is relative to the consumer. A ready/valid
+              # interface as a whole is reversed when the RHS is the sink.
+              reverse = !reverse if dst.direction == :source && src.direction == :sink
+              a, b = b, a if reverse
+            end
+            assign(a, b)
+          end
+        else
+          assign(dst, src)
+        end
+        dst
+      end
+
+      def assign(dst, src)
+        raise Error, "Cannot drive read-only #{dst.inspect} at #{origin.join(':')}" if dst.direction == :source
+        check_types(dst.type, src.type)
+        raise Error, 'Use attach for analog connections' if dst.type.kind == :analog
+        constrain(dst.root, dst.path, src.type)
+        record_driver(dst, src.id)
+        @current << { op: :connect, dst: dst.id, src: src.id, loc: origin }
+      end
+
+      def invalidate(dst)
+        owned(dst)
+        if dst.type.aggregate?
+          dst.type.each_leaf do |path, _, _|
+            leaf = path.reduce(dst, :[])
+            invalidate(leaf) unless leaf.direction == :source
+          end
+        else
+          raise Error, 'Cannot invalidate a source' if dst.direction == :source
+          record_driver(dst, nil)
+          @current << { op: :invalidate, dst: dst.id, loc: origin }
+        end
+        dst
+      end
+
+      def record_driver(dst, id)
+        (@drivers[dst.root] ||= []) << [dst.path, @branches.dup, id]
+      end
+
+      def mux(cond, yes, no)
+        cond = owned(cond)
+        raise Error, 'Expected a one-bit mux selector' unless cond.type.integer? && cond.width == 1
+        yes = coerce_value(yes, no.is_a?(Value) ? no.type : nil)
+        no = coerce_value(no, yes.type)
+        check_types(yes.type, no.type)
+        if yes.type.aggregate?
+          result = wire(unique('mux'), yes.type.passive)
+          yes.type.each_leaf do |path, _, _|
+            connect(path.reduce(result, :[]), mux(cond, path.reduce(yes, :[]), path.reduce(no, :[])))
+          end
+          return result
+        end
+        width = [yes.width, no.width].max
+        type = yes.type.with(width: width)
+        type = uint(width) if yes.type.kind == :bool && no.type.kind != :bool
+        prim(:mux, type, cond, yes, no)
+      end
+
+      def aggregate_eq(lhs, rhs)
+        check_types(lhs.type, owned(rhs).type)
+        lhs.type.each_leaf.map { |path, _, _| path.reduce(lhs, :[]) == path.reduce(rhs, :[]) }.reduce(:&) || lit(true)
+      end
+
+      def cat(*parts)
+        args = parts.flatten.map { |arg| coerce_value(arg).as_uint }
+        return lit(0, width: 0) if args.empty?
+        args.reduce { |a, b| prim(:cat, uint(a.width + b.width), a, b) }
+      end
+
+      def pack(value)
+        return value if value.type.kind == :uint
+        return prim(:asUInt, uint(value.width), value) unless value.type.aggregate?
+        members = value.to_a
+        members.reverse! if %i[vec mixed_vec].include?(value.type.kind)
+        cat(*members)
+      end
+
+      def unpack(value, type)
+        type = type.resolve(self).passive
+        value = owned(value).as_uint.resize(type.width)
+        case type.kind
+        when :uint then value
+        when :bool then value.as_bool
+        when :sint then value.as_sint
+        when :clock then value.as_clock
+        when :async_reset then value.as_async_reset
+        when :enum then prim(:asUInt, type, value)
+        when :vec, :bundle, :mixed_vec
+          result = wire(unique('cast'), type)
+          offset = 0
+          keys = type.keys.to_a
+          keys.reverse! if type.kind == :bundle
+          keys.each do |key|
+            size = type[key].width
+            piece = size.zero? ? lit(0, width: 0) : value.bits(offset + size - 1, offset)
+            connect(result[key], unpack(piece, type[key]))
+            offset += size
+          end
+          result
+        else raise Error, "Unsupported cast to #{type.inspect}"
+        end
+      end
+    end
+  end
+end

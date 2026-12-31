@@ -64,15 +64,9 @@ module RHDL
           PREBUILT
         end
 
-        # The pinned shared macOS distribution contains Intel libraries.
-        # Only the out-of-process workers need Rosetta on Apple Silicon.
-        def build_jobs(platform = RUBY_PLATFORM)
-          if platform.match?(/\A(?:arm64|aarch64)-darwin/)
-            [[%w[-p circt-capi], [LIBRARY]],
-             [%w[-p circt-worker --target x86_64-apple-darwin], FILES.drop(1)]]
-          else
-            [[%w[-p circt-capi -p circt-worker], FILES]]
-          end
+        # All official shared archives now target the native architecture.
+        def build_jobs(_platform = RUBY_PLATFORM)
+          [[%w[-p circt-capi -p circt-worker], FILES]]
         end
 
         def build
@@ -99,12 +93,9 @@ module RHDL
               build_jobs.each do |args, files|
                 log, result = Open3.capture2e(env, cargo, 'build', '--release', '--locked', *args,
                                               chdir: File.realpath(ROOT))
-                triple = args.last if args.include?('--target')
-                unless result.success?
-                  hint = triple ? "On Apple Silicon, install Rosetta and run rustup target add #{triple}.\n" : ''
-                  raise "Cannot build native CIRCT compiler\n#{hint}#{log}"
-                end
-                output = File.join(target, triple.to_s, 'release')
+                raise "Cannot build native CIRCT compiler\n#{log}" unless result.success?
+
+                output = File.join(target, 'release')
                 files.each { |file| FileUtils.install(File.join(output, file), install, mode: 0o755) }
               end
               raise "Incomplete cached compiler at #{bin}" if File.exist?(bin)
