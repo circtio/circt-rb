@@ -430,6 +430,7 @@ def show_examples_help
         sparc-t2      OpenSPARC T2 strand selection and eight-strand FPGA core
         a2o           IBM A2O instruction tags and POWER program comparison
         boom          SonicBOOM branch recovery, renaming and RV64 program comparison
+        nvdla         NVIDIA nv_small INT8 multiply-accumulate and convolution
         riscv-mini    Berkeley Chisel RISC-V core import and program tests
 
       Examples:
@@ -445,6 +446,7 @@ def show_examples_help
         #{command_name} examples sparc-t2 demo
         #{command_name} examples a2o check
         #{command_name} examples boom demo
+        #{command_name} examples nvdla demo
         #{command_name} examples riscv-mini check
 
     Run '#{command_name} examples <subcommand> --help' for more information.
@@ -661,7 +663,7 @@ def handle_examples(args)
     handle_examples_ao486(args)
   when 'sparc64'
     handle_examples_sparc64(args)
-  when 'sparc-t1', 'riscv-mini', 'sparc-t2', 'a2o', 'boom'
+  when 'sparc-t1', 'riscv-mini', 'sparc-t2', 'a2o', 'boom', 'nvdla'
     script = RHDL::CLI::Config.example_file!("#{subcommand.tr('-', '_')}/bin/#{subcommand}")
     exec(script, *args)
   when '-h', '--help', 'help', nil
