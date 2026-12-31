@@ -12,16 +12,25 @@ abort report.diagnostics.map(&:message).join("\n") unless report.success?
 p report.metadata.fetch('modules').fetch('Counter')
 ```
 
-The Verilog route uses the pinned CIRCT tools and `pyslang==10.0.0` in
-the Python interpreter selected by `CIRCT_SLANG_PYTHON`. The source report
-compares Moore interfaces and events with Slang's elaborated declarations.
-It records which modules retain parameters and which have fixed configurations.
+The native [import and raising libraries](https://github.com/circtio/circt-host/tree/main/crates/circt-import)
+compare Moore interfaces, instances and events with Slang's elaborated
+declarations. Only source-level Verilog import needs `pyslang==10.0.0`
+in the interpreter selected by `CIRCT_SLANG_PYTHON` or `python3`. Python
+extracts facts. The shared Rust core chooses which parameters remain
+editable, records fixed configurations and reports uninitialized state
+in `startup_unknown`. It rejects behavior that depends on X or Z.
 
 For Chisel output, use `CIRCT::Import.from_source('Core.fir', frontend: :firrtl)`
 or `CIRCT::Import.from_firrtl(text)`. This route uses the typed FIRRTL dialect
 and works without Python. Use [circt-raise](../circt-raise) to write editable
 Ruby and [the import guide](https://github.com/circtio/circt-docs/blob/main/docs/public/reference/import.md)
 to check startup and unsupported constructs.
+
+For execution without editable source, use
+`CIRCT.compile('Counter.sv', frontend: :systemverilog, top: 'Counter')`.
+For VHDL or a version 1 mixed-language manifest use `frontend: :mixed`.
+The native compiler runs GHDL for VHDL inputs only. Both compilation
+paths return a verified design for simulation. Neither requires Python.
 
 Use the same SDK version for all CIRCT Ruby packages. See the
 [SDK guide](https://github.com/circtio/circt-rb)

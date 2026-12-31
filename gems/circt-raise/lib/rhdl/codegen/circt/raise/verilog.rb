@@ -15,23 +15,7 @@ module RHDL
                        method_missing define_singleton_method singleton_method_added __send__ object_id it].freeze
 
           def self.emit(modules)
-            # Preserve Moore's class per specialization, but keep one editable
-            # implementation per generator. Only share when all declarations
-            # and logic render identically after removing parameter defaults.
-            reusable = modules.values.select { |mod| mod['configuration'] == 'reusable' }
-            groups = reusable.group_by do |mod|
-              normalized = mod.merge('name' => mod.fetch('definition'),
-                                     'parameters' => mod.fetch('parameters').transform_values { 1 })
-              new(normalized).emit
-            end
-            templates = {}
-            groups.each_value do |family|
-              next if family.one?
-
-              template = family.min_by { |mod| [mod['name'].length, mod['name']] }.fetch('name')
-              family.each { |mod| templates[mod.fetch('name')] = template }
-            end
-            modules.transform_values { |mod| new(mod).emit(templates[mod.fetch('name')]) }
+            modules.transform_values { |mod| new(mod).emit(mod['template']) }
           end
 
           def initialize(mod)
