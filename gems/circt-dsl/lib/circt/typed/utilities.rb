@@ -70,6 +70,29 @@ module CIRCT
     end
 
     class Definition
+      def vec_tabulate(*dimensions, &block)
+        unless block && !dimensions.empty? && dimensions.all? { |n| n.is_a?(Integer) && n.positive? }
+          raise Error, 'Expected positive dimensions and a vector generator'
+        end
+        generate = lambda do |indices|
+          return block.call(*indices) if indices.size == dimensions.size
+          vec_init(*Array.new(dimensions.fetch(indices.size)) { |i| generate.call(indices + [i]) })
+        end
+        generate.call([])
+      end
+
+      def vec_fill(*dimensions, &block)
+        raise Error, 'Expected a vector generator' unless block
+        vec_tabulate(*dimensions) { block.call }
+      end
+
+      def vec_iterate(first, length, &block)
+        raise Error, 'Expected a positive length and a next-value function' unless block && length.is_a?(Integer) && length.positive?
+        values = [coerce_value(first)]
+        (length - 1).times { values << block.call(values.last) }
+        vec_init(*values)
+      end
+
       def vec_init(*values)
         list = values.flatten.map { |v| coerce_value(v) }
         raise Error, 'VecInit requires at least one value' if list.empty?
@@ -86,8 +109,9 @@ module CIRCT
         check_types(a, b)
         return a.with(element: common_type(a.element, b.element)) if a.element
         return a.with(fields: a.fields.to_h { |k, t| [k, common_type(t, b[k])] }) if a.fields
-        return uint([a.width, b.width].max) if a.kind != b.kind && a.integer? && b.integer?
-        a.with(width: [a.width, b.width].max)
+        width = [a.width, b.width].max if a.width && b.width
+        return uint(width) if a.kind != b.kind && a.integer? && b.integer?
+        a.with(width: width)
       end
 
       def wire_default(name, value, type: nil)
@@ -144,6 +168,10 @@ module CIRCT
         return lit(0, width: 0) if bits.empty?
         balanced_reduce(bits.map(&:as_uint)) { |a, b| a.add_full(b) }.resize(bits.length.bit_length)
       end
+
+      def pop_count_at_least(n, value) = n <= 0 ? lit(true) : pop_count(value) >= n
+      def pop_count_greater_than(n, value) = pop_count_at_least(n + 1, value)
+      def pop_count_equal(n, value) = n.negative? ? lit(false) : pop_count(value) == n
 
       def balanced_reduce(values, &block)
         raise Error, 'Empty hardware reduction' if values.empty?
@@ -238,6 +266,18 @@ module CIRCT
     end
 
     class Value
+      def literal? = owner.items.fetch(id)[:op] == :literal
+      def literal_value = literal? ? Integer(owner.items.fetch(id)[:value], 10) : nil
+
+      def extract(index) = self[index]
+      def take(n) = n == 0 ? owner.lit(0, width: 0) : bits(n - 1, 0)
+      def implies(other) = !as_bool | owner.coerce_value(other, bool).as_bool
+      def bit_set(index, enabled)
+        raise Error, 'bit_set requires unsigned data' unless %i[bool uint].include?(type.kind)
+        bit = owner.lit(1, width: 1) << index
+        owner.mux(owner.coerce_value(enabled, bool), self | bit, ~(~self | bit))
+      end
+
       def as_bools = Array.new(width) { |i| self[i] }
       def map(&block) = each.map(&block)
       def zip(*others) = to_a.zip(*others.map(&:to_a))

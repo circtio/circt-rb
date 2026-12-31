@@ -14,7 +14,7 @@ root = Bundler.root.to_s
 system(PackageConsumer::CLEAN_ENV, RbConfig.ruby, File.join(__dir__, 'reference_shell.rb'), exception: true) if root == sdk
 tests = root == sdk ? %w[entrypoints.rb cli_installed.rb] : %w[installed.rb]
 if root == sdk
-  tests.concat(%w[arithmetic inference aggregates wide diagnostics memory ip decode interfaces verification].map { |name| "typed/#{name}.rb" })
+  tests.concat(%w[arithmetic inference aggregates wide diagnostics memory images ip decode interfaces reflection domains generators verification harness power_on].map { |name| "typed/#{name}.rb" })
 end
 projects = [sdk, root].uniq
 packages, external = Bundler.load.specs.partition { |spec| spec.name.match?(/\Acirct(?:-|$)/) }

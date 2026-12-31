@@ -40,7 +40,9 @@ module CIRCT
         end
         klass.blocks.each { |block| instance_exec(&block) }
         infer_widths
+        klass.interface&.validate!(self)
         validate_connections
+        infer_domains if @domains
         validate_selections if ancestors.empty?
       rescue Error => e
         # Preserve the user frame even for failures deep in a type helper.
@@ -123,7 +125,7 @@ module CIRCT
         value
       end
 
-      def reg(name, type, init: nil, clock: self.clock, reset: nil, loc: origin)
+      def reg(name, type, init: nil, preset: nil, clock: self.clock, reset: nil, loc: origin)
         type = type.resolve(self)
         raise Error, 'Register clock must be Clock' unless owned(clock).type.kind == :clock
         opts = { clock: clock.id }
@@ -135,6 +137,16 @@ module CIRCT
           opts.merge!(init: initial.id, reset: reset.id)
         elsif reset
           raise Error, 'A register with reset requires an initial value'
+        end
+        unless preset.nil?
+          raise Error, 'A preset needs a sized register' unless type.width
+          opts[:preset] = type.each_leaf.map do |path, ty, _|
+            value = path.reduce(preset) do |data, key|
+              raise Error, "Missing preset field #{key}" unless data.respond_to?(:fetch)
+              data.fetch(key) { raise Error, "Missing preset field #{key}" }
+            end
+            ty.check(value).to_s
+          end
         end
         value = add(type, op: :reg, name: name.to_sym, type: type.wire_type, direction: :duplex, loc: loc, **opts)
         register_initial(value.id, opts[:init])
@@ -214,7 +226,9 @@ module CIRCT
       end
 
       def prim(op, type, *args, params: [], signed: false)
-        add(type, op: :prim, name: op, args: args.map { |v| owned(v).id }, params: params, signed: signed)
+        expr = {op: :prim, name: op, args: args.map { |v| owned(v).id }, params: params, signed: signed}
+        type = type.with(width: inferred_primitive_width(expr)) unless type.width
+        add(type, **expr)
       end
 
       def local(name, value)

@@ -50,19 +50,19 @@ module CIRCT
         prim(:asUInt, bool)
       end
 
-      def as_sint = type.aggregate? ? as_uint.as_sint : prim(:asSInt, sint(width))
+      def as_sint = type.aggregate? ? as_uint.as_sint : prim(:asSInt, sint)
       def as_clock = as_bool.prim(:asClock, clock_type)
       def as_async_reset = as_bool.prim(:asAsyncReset, async_reset)
       def as_type_of(other) = owner.unpack(as_uint, other.is_a?(Value) ? other.type : other)
-      def to_signed = signed? ? self : prim(:cvt, sint(width + 1))
+      def to_signed = signed? ? self : prim(:cvt, sint)
       def named(name) = owner.local(name, self)
       def reduce_and = prim(:andr, bool)
       def reduce_or = prim(:orr, bool)
       def reduce_xor = prim(:xorr, bool)
-      def ~ = reinterpret(prim(:not, uint(width)))
-      def ! = width == 1 ? as_bool.prim(:not, bool) : (self == 0)
+      def ~ = reinterpret(prim(:not, uint))
+      def ! = type.width == 1 ? as_bool.prim(:not, bool) : (self == 0)
       def -@ = owner.lit(0, signed: signed?) - self
-      def neg_full = prim(:neg, sint(width + 1))
+      def neg_full = prim(:neg, sint)
       def abs = signed? ? owner.mux(self < 0, -self, self) : self
 
       def prim(name, result, *others, params: [], signed: false)
@@ -104,17 +104,9 @@ module CIRCT
             return prim(op, bool, rhs)
           end
           raise Error, 'Cast enum values before arithmetic' if type.kind == :enum
-          max = [width, rhs.width].max
-          return reinterpret(prim(op, uint(max), rhs)) if %i[and or xor].include?(op)
-          w = case op
-              when :add, :sub then max + 1
-              when :mul then width + rhs.width
-              when :div then width + (signed? ? 1 : 0)
-              when :rem then [width, rhs.width].min
-              else max
-              end
+          return reinterpret(prim(op, uint, rhs)) if %i[and or xor].include?(op)
           wrap = %i[add_wrap sub_wrap].include?(op)
-          value = prim(op, signed? ? sint(w) : uint(w), rhs, signed: signed? && wrap)
+          value = prim(op, signed? ? sint : uint, rhs, signed: signed? && wrap)
           op == :sub && !signed? ? value.as_uint : value
         end
       end
@@ -125,43 +117,44 @@ module CIRCT
       def shift(amount, left)
         if amount.is_a?(Value)
           raise Error, 'Shift count must be unsigned' unless %i[uint bool].include?(amount.type.kind)
-          raise Error, 'Excessive dynamic shift width' if left && amount.width >= 24
-          w = left ? width + (1 << amount.width) - 1 : width
-          prim(left ? :dshl : :dshr, signed? ? sint(w) : uint(w), amount)
+          prim(left ? :dshl : :dshr, signed? ? sint : uint, amount)
         else
           raise Error, 'Invalid shift amount' unless amount.is_a?(Integer) && amount.between?(0, Type::MAX_WIDTH)
-          w = left ? width + amount : [width - amount, signed? ? 1 : 0].max
-          prim(left ? :shl : :shr, signed? ? sint(w) : uint(w), params: [amount])
+          prim(left ? :shl : :shr, signed? ? sint : uint, params: [amount])
         end
       end
 
       def pad(n)
-        return self if n <= width
-        prim(:pad, signed? ? sint(n) : uint(n), params: [n])
+        raise Error, 'Invalid pad size' unless n.is_a?(Integer) && n.between?(0, Type::MAX_WIDTH)
+        return self if type.width && n <= width
+        prim(:pad, signed? ? sint : uint, params: [n])
       end
 
       def resize(n)
         raise Error, 'Invalid resize' unless n.is_a?(Integer) && n >= (signed? ? 1 : 0)
-        return pad(n) if n >= width
         return owner.lit(0, width: 0) if n.zero?
+        return reinterpret(pad(n).bits(n - 1, 0)) unless type.width
+        return pad(n) if n >= width
         reinterpret(bits(n - 1, 0))
       end
 
       def bits(hi = nil, lo = nil)
         return self[:bits] if hi.nil? && lo.nil? && type.fields&.key?(:bits)
         raise Error, 'Expected the high and low bit indices' unless hi.is_a?(Integer) && lo.is_a?(Integer)
-        raise Error, "Invalid slice [#{hi}:#{lo}] of #{width} bits" unless 0 <= lo && lo <= hi && hi < width
+        unless 0 <= lo && lo <= hi && (!type.width || hi < width)
+          raise Error, "Invalid slice [#{hi}:#{lo}] of #{type.width} bits"
+        end
         prim(:bits, uint(hi - lo + 1), params: [hi, lo])
       end
 
       def head(n)
-        raise Error, 'Invalid head size' unless n.between?(0, width)
+        raise Error, 'Invalid head size' unless n.is_a?(Integer) && n.between?(0, type.width || Type::MAX_WIDTH)
         prim(:head, uint(n), params: [n])
       end
 
       def tail(n)
-        raise Error, 'Invalid tail size' unless n.between?(0, width)
-        prim(:tail, uint(width - n), params: [n])
+        raise Error, 'Invalid tail size' unless n.is_a?(Integer) && n.between?(0, type.width || Type::MAX_WIDTH)
+        prim(:tail, uint, params: [n])
       end
 
       def [](key, low = nil)
@@ -177,7 +170,9 @@ module CIRCT
       end
 
       def checked_bit(index)
-        raise Error, "Invalid bit #{index} in #{width} bits" unless index.is_a?(Integer) && index.between?(0, width - 1)
+        unless index.is_a?(Integer) && index.between?(0, (type.width || Type::MAX_WIDTH) - 1)
+          raise Error, "Invalid bit #{index} in #{type.width} bits"
+        end
         index
       end
 

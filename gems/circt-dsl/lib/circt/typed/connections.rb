@@ -129,7 +129,7 @@ module CIRCT
           end
           return result
         end
-        width = [yes.width, no.width].max
+        width = [yes.width, no.width].max if yes.type.width && no.type.width
         type = yes.type.with(width: width)
         type = uint(width) if yes.type.kind == :bool && no.type.kind != :bool
         prim(:mux, type, cond, yes, no)
@@ -143,12 +143,12 @@ module CIRCT
       def cat(*parts)
         args = parts.flatten.map { |arg| coerce_value(arg).as_uint }
         return lit(0, width: 0) if args.empty?
-        args.reduce { |a, b| prim(:cat, uint(a.width + b.width), a, b) }
+        args.reduce { |a, b| prim(:cat, uint, a, b) }
       end
 
       def pack(value)
         return value if value.type.kind == :uint
-        return prim(:asUInt, uint(value.width), value) unless value.type.aggregate?
+        return prim(:asUInt, uint, value) unless value.type.aggregate?
         members = value.to_a
         members.reverse! if %i[vec mixed_vec].include?(value.type.kind)
         cat(*members)

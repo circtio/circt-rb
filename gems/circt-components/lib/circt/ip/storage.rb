@@ -47,6 +47,7 @@ module CIRCT
       parameter :readwrite_ports, default: 0
       parameter :read_under_write, default: :undefined
       parameter :masked, default: false
+      parameter :initial, default: nil
       parameter :port_clocks, default: false
 
       behavior do
@@ -60,7 +61,7 @@ module CIRCT
         control[:clk] = clock_type if port_clocks
         writes = control.merge(data: word)
         writes[:mask] = vec(word.length, bool) if masked
-        bank = sync_read_mem(:storage, word, depth: depth, read_under_write: read_under_write)
+        bank = sync_read_mem(:storage, word, depth: depth, read_under_write: read_under_write, initial: initial)
         if read_ports.positive?
           io(:readers, flipped(vec(read_ports, bundle(**control, data: flipped(word))))).each do |port|
             port.data <= bank.read(port.address, enable: port.enable, clock: port_clocks ? port.clk : clock)

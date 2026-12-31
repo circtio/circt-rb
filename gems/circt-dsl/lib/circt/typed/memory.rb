@@ -2,12 +2,51 @@
 
 module CIRCT
   module Typed
+    # Resolve file data at elaboration. Construction documents and saved
+    # models contain only the word bits, never machine-specific paths.
+    class MemoryImage
+      def initialize(path, radix)
+        data = File.read(path).gsub(%r{//[^\n]*|/\*.*?\*/}m, ' ')
+        @words = {}
+        address = 0
+        digits = radix == 2 ? /\A[01]+\z/ : /\A[\da-fA-F]+\z/
+        data.split.each do |token|
+          word = token.delete('_')
+          if word.match?(/\A@[\da-fA-F]+\z/)
+            address = Integer(word[1..], 16)
+            next
+          end
+          raise Error, "#{path}: expected two-state base-#{radix} digits, got #{token}" unless digits.match?(word)
+          raise Error, "#{path}: duplicate address #{address}" if @words.key?(address)
+          @words[address] = Integer(word, radix)
+          address += 1
+        end
+        @words.freeze
+        freeze
+      end
+
+      def words(depth)
+        values = []
+        @words.keys.sort.each_with_index do |key, index|
+          raise Error, "Image missing address #{index}" if key != index
+          raise Error, "Image exceeds memory depth #{depth}" if index >= depth
+          values << @words.fetch(key)
+        end
+        values
+      end
+    end
+
+    module Types
+      def hex_file(path) = MemoryImage.new(path, 16)
+      def binary_file(path) = MemoryImage.new(path, 2)
+    end
+
     # A logical aggregate word is made up of scalar banks. A Vec mask bit
     # controls every bank in the corresponding element, including bundles.
     class Memory
       attr_reader :name, :type, :depth, :sync, :read_under_write
 
-      def initialize(owner, name, type, depth:, sync:, read_under_write:)
+      def initialize(owner, name, type, depth:, sync:, read_under_write:, initial:)
         @owner, @name, @type, @depth, @sync = owner, name, type.resolve(owner).passive, depth, sync
         @read_under_write = read_under_write
         raise Error, "Invalid depth #{depth.inspect}" unless depth.is_a?(Integer) && depth.between?(1, 0xffff_ffff)
@@ -15,12 +54,14 @@ module CIRCT
         unless (sync ? %i[old new undefined] : [:undefined]).include?(read_under_write)
           raise Error, 'Only synchronous memories support old or new read-under-write'
         end
+        @initial = encode(initial) unless initial.nil?
         @banks = {}
         @type.each_leaf do |path, leaf, _|
           raise Error, 'Expected sized integer memory leaves' unless leaf.integer? && leaf.width.positive?
           key = [name, *path].join('_').to_sym
+          options = @initial ? {initial: @initial.fetch(path)} : {}
           @banks[path] = owner.add(leaf, op: :memory, name: key, type: leaf.wire_type, depth: depth,
-                                   sync: sync, read_under_write: read_under_write)
+                                   sync: sync, read_under_write: read_under_write, **options)
         end
       end
 
@@ -38,6 +79,10 @@ module CIRCT
 
       def write(address, data, enable: true, mask: nil, clock: nil)
         addr, cond, clk = port(address, enable, clock)
+        if @initial
+          @write_clock ||= clk.id
+          raise Error, 'Initialized write ports must share a clock' unless @write_clock == clk.id
+        end
         data = @owner.coerce_value(data, type, exact: true)
         @owner.check_types(type, data.type)
         if mask
@@ -68,6 +113,31 @@ module CIRCT
 
       private
 
+      def encode(initial)
+        file = initial.is_a?(MemoryImage)
+        words = file ? initial.words(depth) : initial
+        raise Error, "Expected #{depth} words for #{name}" unless words.is_a?(Array) && words.size == depth
+        # Files hold raw bits, including two's-complement signed words.
+        # Ruby arrays also accept negative values for scalar SInt memories.
+        bits = @owner.uint(type.width)
+        checked = words.map { |w| file || type.aggregate? ? bits.check(w) : type.check(w) }
+        offsets = {}
+        visit = lambda do |ty, path, low|
+          if ty.aggregate?
+            order = ty.keys.to_a
+            order.reverse! if ty.kind == :bundle
+            order.each do |key|
+              visit.call(ty[key], path + [key], low)
+              low += ty[key].width
+            end
+          else
+            offsets[path] = checked.map { |w| ty.check(ty.cast(w >> low)).to_s }.freeze
+          end
+        end
+        visit.call(type, [], 0)
+        offsets.freeze
+      end
+
       def port(address, enable, clock)
         clk = clock || @owner.clock
         raise Error, 'Expected a memory port clock' unless @owner.owned(clk).type.kind == :clock
@@ -82,12 +152,12 @@ module CIRCT
     end
 
     class Definition
-      def memory(name, type, depth:, sync: false, read_under_write: :undefined)
-        Memory.new(self, name, type, depth: depth, sync: sync, read_under_write: read_under_write)
+      def memory(name, type, depth:, sync: false, read_under_write: :undefined, initial: nil)
+        Memory.new(self, name, type, depth: depth, sync: sync, read_under_write: read_under_write, initial: initial)
       end
 
-      def sync_read_mem(name, type, depth:, read_under_write: :undefined)
-        memory(name, type, depth: depth, sync: true, read_under_write: read_under_write)
+      def sync_read_mem(name, type, depth:, read_under_write: :undefined, initial: nil)
+        memory(name, type, depth: depth, sync: true, read_under_write: read_under_write, initial: initial)
       end
 
       def guarded(enable)

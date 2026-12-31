@@ -96,3 +96,102 @@ module CIRCT
     end
   end
 end
+
+module CIRCT
+  module Typed
+    # An interface describes a fixed set of named hardware ports. It can
+    # check existing generators or declare the ports of new implementations.
+    class Interface
+      attr_reader :ports
+
+      def initialize(**ports)
+        raise Error, 'Expected named interface ports' if ports.empty?
+        ports.each do |name, ty|
+          raise Error, "Expected a concrete hardware type on #{name}" unless ty.is_a?(Type) && ty.width
+        end
+        @ports = ports.transform_keys(&:to_sym).freeze
+        freeze
+      end
+
+      def validate!(generator, **parameters)
+        dut = generator.is_a?(Definition) ? generator : generator.elaborate(**parameters)
+        ports.each do |name, expected|
+          actual = dut.ports[name]
+          unless actual && (actual.direction == :source) == expected.flipped? &&
+                 expected.with(flip: false).equivalent?(actual.type)
+            raise Error, "#{dut.name}.#{name} does not satisfy the interface (expected #{expected.inspect})"
+          end
+        end
+        extra = dut.ports.keys - ports.keys
+        extra -= %i[clock reset] if dut.klass.clocked?
+        raise Error, "Unexpected interface ports #{extra.join(', ')}" unless extra.empty?
+        true
+      end
+
+      def external(name, rtl: nil, parameters: {})
+        interface = self
+        Class.new(TypedExternal) do
+          module_name name
+          implements interface
+          external name, parameters: parameters
+          inline_rtl rtl if rtl
+        end
+      end
+
+      def stub(name)
+        interface = self
+        Class.new(TypedRawComponent) do
+          module_name name
+          implements interface
+          behavior do
+            ports.each_value do |port|
+              port.type.each_leaf do |path, _, _|
+                path.reduce(port, :[]).invalidate unless Typed.input_leaf?(port, path)
+              end
+            end
+          end
+        end
+      end
+
+      def wrap(name, generator, **parameters)
+        interface = self
+        Class.new(generator.clocked? ? TypedComponent : TypedRawComponent) do
+          module_name name
+          implements interface, **generator.interface_properties
+          behavior do
+            child = instance(:implementation, generator, **parameters)
+            interface.validate!(children.fetch(child.id))
+            interface.ports.each_key do |key|
+              port = self[key]
+              peer = child[key]
+              port.type.each_leaf do |path, _, _|
+                outer, inner = path.reduce(port, :[]), path.reduce(peer, :[])
+                if outer.type.kind == :analog
+                  attach(outer, inner)
+                elsif Typed.input_leaf?(port, path)
+                  inner.connect(outer)
+                else
+                  outer.connect(inner)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  class TypedRawComponent
+    class << self
+      def implements(interface, **properties)
+        raise Typed::Error, 'Expected a hardware interface' unless interface.is_a?(Typed::Interface)
+        @interface = interface
+        @interface_properties = properties.freeze
+        interface.ports.each { |name, type| io(name, type) }
+      end
+
+      def interface = @interface || (superclass.interface if superclass.respond_to?(:interface))
+      def interface_properties = @interface_properties || inherited_list(:interface_properties, {})
+    end
+  end
+end

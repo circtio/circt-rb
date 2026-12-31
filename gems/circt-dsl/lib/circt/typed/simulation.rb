@@ -15,7 +15,18 @@ module CIRCT
         @registers = definition.items.each_index.select { |i| item(i)[:op] == :reg }
         @writes = definition.items.select { |e| e[:op] == :write }
         @reads = definition.items.each_index.select { |i| item(i)[:op] == :read && item(item(i)[:memory])[:sync] }
+        @registers.each do |id|
+          values = item(id)[:preset]
+          next unless values
+          type(id).each_leaf.with_index do |(path, _, _), i|
+            @state[[id, *path]] = Integer(values.fetch(i), 10)
+          end
+        end
         @banks = {}
+        definition.items.each_with_index do |op, id|
+          next unless op[:op] == :memory && op[:initial]
+          op[:initial].each_with_index { |value, address| @banks[[id, address]] = Integer(value, 10) }
+        end
         clear
       end
 
@@ -47,7 +58,7 @@ module CIRCT
           index = read(expr[:by])
           return if index.nil? || index >= type(expr[:arg]).length
           read(expr[:arg], [index, *path])
-        when :node, :probe, :read_probe, :contract then read(expr[:arg], path)
+        when :node, :domain_cast, :probe, :read_probe, :contract then read(expr[:arg], path)
         when :prim then primitive(expr)
         when :input, :output
           port = @definition.values[id]
@@ -234,7 +245,7 @@ module CIRCT
       def pin(name)
         root, *path = Array(name)
         port = definition.ports.fetch(root.to_sym) { raise Error, "Unknown port #{root}" }
-        [port, path.map { |k| k.is_a?(String) ? k.to_sym : k }]
+        [port, port.type.canonical_path(path)]
       end
 
       def poke(name, value)

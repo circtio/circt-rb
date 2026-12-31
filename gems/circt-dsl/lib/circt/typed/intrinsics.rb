@@ -13,6 +13,10 @@ module CIRCT
         result if type
       end
 
+      # IsX matches an entirely unknown word. Reduction propagates any
+      # single X or Z to a one-bit X in a four-state RTL simulator.
+      def is_x(data) = intrinsic(:circt_isX, data, returns: bool)
+      def is_unknown(data) = is_x(owned(data).as_uint.reduce_xor)
       def size_of(data) = intrinsic(:circt_sizeof, data, returns: uint(32))
       def clock_gate(clk, enable) = intrinsic(:circt_clock_gate, clk, enable, returns: clock_type)
 
@@ -114,11 +118,26 @@ module CIRCT
         Temporal.new(@owner, result, @disable)
       end
 
-      def delay(n, length: 0) = apply(:delay, delay: n, length: length)
-      def repeat(base, more: 0) = apply(:repeat, base: base, more: more)
-      def goto_repeat(base, more: 0) = apply(:goto_repeat, base: base, more: more)
-      def non_consecutive_repeat(base, more: 0) = apply(:non_consecutive_repeat, base: base, more: more)
-      def past(n = 1, clock: nil) = apply(:past, *[clock].compact, delay: n)
+      def delay(n, length: 0)
+        interval(n, length)
+        apply(:delay, delay: n, length: length)
+      end
+
+      def delay_range(min, max) = delay(min, length: max - min)
+      def delay_at_least(n) = delay(n, length: nil)
+      def repeat_range(min, max) = repeat(min, more: max - min)
+      def repeat_at_least(n) = repeat(n, more: nil)
+      %i[repeat goto_repeat non_consecutive_repeat].each do |op|
+        define_method(op) do |base, more: 0|
+          interval(base, more, minimum: op == :repeat ? 1 : 0)
+          apply(op, base: base, more: more)
+        end
+      end
+
+      def past(n = 1, clock: nil)
+        interval(n, 0)
+        apply(:past, *[clock].compact, delay: n)
+      end
       def &(other) = apply(:and, other)
       def |(other) = apply(:or, other)
       def ! = apply(:not)
@@ -127,8 +146,18 @@ module CIRCT
       def concat(other) = apply(:concat, other)
       def implies(other) = apply(:implication, other)
       def eventually = apply(:eventually)
+      def always = !(!self).eventually
+      def implies_next(other) = concat(@owner.ltl(@owner.lit(true)).delay(1)).implies(other)
       def clocked_by(clock) = apply(:clock, clock)
       def disable_iff(cond) = Temporal.new(@owner, signal, @owner.owned(cond))
+
+      private
+
+      def interval(start, span, minimum: 0)
+        unless start.is_a?(Integer) && start >= minimum && (span.nil? || (span.is_a?(Integer) && span >= 0))
+          raise Error, 'Invalid temporal interval'
+        end
+      end
     end
   end
 end

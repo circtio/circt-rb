@@ -70,15 +70,34 @@ module CIRCT
         with(width: w, length: n, element: element&.resolve(context), fields: fields&.transform_values { |t| t.resolve(context) })
       end
 
+      def member_key(key)
+        if kind == :vec
+          return key if key.is_a?(Value)
+          raise Error, "Index #{key} outside Vec(#{length})" unless key.is_a?(Integer) && key.between?(0, length - 1)
+          return key
+        end
+        name = if kind == :mixed_vec && key.is_a?(Integer)
+                 :"_#{key}"
+               elsif key.respond_to?(:to_sym)
+                 key.to_sym
+               end
+        raise Error, "No field #{key} on #{kind}" unless fields&.key?(name)
+        name
+      end
+
       def [](*path)
         path.reduce(self) do |type, key|
-          if type.kind == :vec
-            raise Error, "Index #{key} outside Vec(#{type.length})" if key.is_a?(Integer) && !key.between?(0, type.length - 1)
-            type.element
-          else
-            name = type.kind == :mixed_vec && key.is_a?(Integer) ? :"_#{key}" : key.to_sym
-            type.fields&.fetch(name, nil) || raise(Error, "No field #{name} on #{type.kind}")
-          end
+          member = type.member_key(key)
+          type.kind == :vec ? type.element : type.fields.fetch(member)
+        end
+      end
+
+      def canonical_path(path)
+        current = self
+        path.map do |key|
+          member = current.member_key(key)
+          current = current.kind == :vec ? current.element : current.fields.fetch(member)
+          member
         end
       end
 

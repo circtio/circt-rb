@@ -58,7 +58,9 @@ module CIRCT
 
       def module_options
         external = @klass.external_definition(self) if @klass <= TypedExternal
-        {objects: @objects, annotations: @annotations, external: external}
+        options = {objects: @objects, annotations: @annotations, external: external}
+        options[:domains] = domain_graph if @domains
+        options
       end
 
       def require_simulation!(backend)
@@ -107,13 +109,16 @@ module CIRCT
         inst
       end
 
-      def layer(name, style: :inline, &block)
-        raise Error, "Invalid layer style #{style}" unless %i[inline bind].include?(style)
+      def layer_enabled?(name)
         path = [@active_layer, name].compact.join('.')
         @declared_layers << path
-        if @enabled_layers
-          return unless @enabled_layers.any? { |s| s == path || path.start_with?("#{s}.") || s.start_with?("#{path}.") }
-        end
+        !@enabled_layers || @enabled_layers.any? { |s| s == path || path.start_with?("#{s}.") || s.start_with?("#{path}.") }
+      end
+
+      def layer(name, style: :inline, &block)
+        raise Error, "Invalid layer style #{style}" unless %i[inline bind].include?(style)
+        return unless layer_enabled?(name)
+        path = [@active_layer, name].compact.join('.')
         if @layers[path] && @layers[path] != style
           raise Error, "Conflicting layer #{path}"
         end

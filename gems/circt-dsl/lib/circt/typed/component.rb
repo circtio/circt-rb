@@ -76,7 +76,7 @@ module CIRCT
 
       def to_verilog(extra_args: [], **options)
         return export(:system_verilog, **options) if extra_args.empty?
-        RHDL::Codegen.verilog_from_mlir(to_firrtl(**options), input_format: :fir, extra_args: extra_args)
+        RHDL::Codegen.verilog_from_mlir(export(:verilog_mlir, **options), extra_args: extra_args)
       end
       alias to_verilog_hierarchy to_verilog
     end
@@ -84,12 +84,23 @@ module CIRCT
     attr_reader :definition, :cycle, :name
 
     def initialize(name = nil, choices: {}, layers: nil, **parameters)
-      @name = name || self.class.module_name
-      @definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
+      definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
+      initialize_definition(name || definition.name, definition)
+    end
+
+    def self.from_definition(definition)
+      raise Typed::Error, 'Expected a definition of this generator' unless definition.klass == self
+      allocate.tap { |dut| dut.send(:initialize_definition, definition.name, definition) }
+    end
+
+    def initialize_definition(name, definition)
+      @name, @definition = name, definition
       @definition.require_simulation!(:ruby)
       @frame = Typed::Frame.new(@definition)
       @cycle = 0
     end
+
+    private :initialize_definition
 
     def backend = :ruby
     def parameter_values = @definition.params

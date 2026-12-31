@@ -12,6 +12,8 @@ module CIRCT
       parameter :flow, default: false
       parameter :sync, default: false
       parameter :has_flush, default: false
+      parameter :shadow_type, default: nil
+      parameter :shadow_layer, default: :Shadow
 
       io :enq, -> { flipped(decoupled(param(:type))) }
       io :deq, -> { decoupled(param(:type)) }
@@ -21,7 +23,13 @@ module CIRCT
         n = param(:entries)
         raise Typed::Error, 'Expected a non-negative queue depth' unless n.is_a?(Integer) && n >= 0
         clear = has_flush ? input(:flush, bool) : lit(false)
+        if shadow_type && layer_enabled?(shadow_layer)
+          tag = input(:tag, shadow_type)
+          side = output(:shadow, valid_io(shadow_type))
+          side.valid <= deq.valid
+        end
         if n.zero?
+          side.bits <= tag if side
           deq <= enq
           count <= lit(0, width: 0)
           next
@@ -43,7 +51,16 @@ module CIRCT
 
         mem = memory(:ram, param(:type), depth: n, sync: sync, read_under_write: sync ? :new : :undefined)
         mem.write(tail, enq.bits, enable: push)
-        data = mem.read(sync ? mux(pop, next_head, head) : head)
+        read_address = sync ? mux(pop, next_head, head) : head
+        data = mem.read(read_address)
+        if side
+          # Share the actual read/write enables and pointers. An omitted
+          # shadow layer has no ports or storage in the generated circuit.
+          tags = memory(:tags, shadow_type, depth: n, sync: sync, read_under_write: sync ? :new : :undefined)
+          tags.write(tail, tag, enable: push)
+          observed = tags.read(read_address)
+          side.bits <= (flow ? mux(empty, tag, observed) : observed)
+        end
         deq.bits <= (flow ? mux(empty, enq.bits, data) : data)
         when_(push) { tail <= advance.call(tail) }
         when_(pop) { head <= next_head }

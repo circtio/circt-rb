@@ -19,9 +19,18 @@ module CIRCT
         @io.write("$upscope $end\n$enddefinitions $end\n")
       end
 
+      def enabled=(enabled)
+        return if enabled == !@paused
+        @paused = !enabled
+        @last.clear
+        @io.write("##{@time}\n#{enabled ? '$dumpon' : '$dumpoff'}\n$end\n")
+      end
+
       def capture(dut)
-        @io.write("##{@time}\n")
+        time = @time
         @time += 1
+        return if @paused
+        @io.write("##{time}\n")
         @pins.each_with_index do |(path, width), i|
           bits = begin
             (dut.peek(path) & ((1 << width) - 1)).to_s(2).rjust(width, '0')

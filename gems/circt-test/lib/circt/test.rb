@@ -3,6 +3,8 @@
 require 'circt/dsl'
 require 'circt/sim' unless RHDL.minimal_runtime?
 require_relative 'test/waves'
+require_relative 'test/harness'
+require_relative 'test/file_check'
 
 module CIRCT
   module Test
@@ -11,7 +13,7 @@ module CIRCT
 
     # Raw simulation leaves initialization and clocking to the caller.
     def self.simulate_raw(component, backend: :ruby, parameters: {}, seed: 1, timeout: nil,
-                          log: $stdout, waves: nil, choices: {}, layers: nil, **options, &block)
+                          log: $stdout, waves: nil, choices: {}, layers: nil, randomize: nil, **options, &block)
       raise ArgumentError, 'Expected a simulation block' unless block
       if component.is_a?(Class) && component <= CIRCT::TypedRawComponent
         stimulus = lambda do |dut|
@@ -20,10 +22,11 @@ module CIRCT
         ensure
           capture&.close
         end
-        return stimulus.call(component.new(choices: choices, layers: layers, **parameters)) if backend == :ruby && options.empty?
-        return component.elaborate(choices: choices, layers: layers, **parameters).simulate(backend: backend, **options, &stimulus)
+        definition = component.elaborate(choices: choices, layers: layers, **parameters)
+        seed_state(definition, randomize, seed) if randomize
+        return definition.simulate(backend: backend, **options, &stimulus)
       end
-      raise ArgumentError, 'Use a typed generator for simulation controls' if waves || timeout || seed != 1
+      raise ArgumentError, 'Use a typed generator for simulation controls' if waves || timeout || seed != 1 || randomize
       return block.call(component.new(**parameters)) if backend == :ruby && options.empty?
       design = CIRCT.compile(component, frontend: :ruby, parameters: parameters)
       CIRCT::Session.open(design, backend: backend, **options, &block)

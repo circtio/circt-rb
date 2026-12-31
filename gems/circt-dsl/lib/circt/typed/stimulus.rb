@@ -25,8 +25,64 @@ module CIRCT
         self
       end
 
+      def run_until_success(pin = :success, max_cycles:, clock: :clock)
+        step_until(pin, true, max_cycles: max_cycles, clock: clock)
+      end
+
+      def enable_waves
+        raise Error, 'Set waves: to a VCD destination before enabling it' unless @waves
+        @waves.enabled = true
+        self
+      end
+
+      def disable_waves
+        @waves.enabled = false if @waves
+        self
+      end
+
+      def peek_boolean(name)
+        port, path = pin(name)
+        type = port.type[*path]
+        raise Error, "Expected a one-bit signal at #{name}" unless type.integer? && type.width == 1
+        !peek(name).zero?
+      end
+
+      # Randomize data inputs in declaration order. Keep clocks and reset
+      # pins under explicit test control, including on bidirectional bundles.
+      def randomize_inputs(*names)
+        implicit = names.empty?
+        targets = implicit ? definition.ports.keys - %i[clock reset init] : names
+        targets.each do |target|
+          port, base = pin(target)
+          found = false
+          port.type[*base].each_leaf do |suffix, ty, _|
+            path = base + suffix
+            next unless ty.integer? && Typed.input_leaf?(port, path)
+            data = ty.codes ? ty.codes.values.sample(random: random) : ty.cast(random.rand(1 << ty.width))
+            write_leaf(port, path, data)
+            found = true
+          end
+          raise Error, "Cannot randomize output or clock #{target}" unless implicit || found
+        end
+        self
+      end
+
       def drive(values)
         values.each { |name, value| poke(name, value) }
+        self
+      end
+
+      # Visit only the named leaves. An omitted invalid payload or a
+      # backwards-facing ready bit must not be sampled as a side effect.
+      def expect_partial(name, expected, message = nil)
+        port, path = pin(name)
+        ty = port.type[*path]
+        return expect(name, expected, message) unless ty.aggregate?
+        unless expected.is_a?(Hash) || expected.is_a?(Array)
+          raise Error, "Expected aggregate fields at #{name}"
+        end
+        pairs = expected.is_a?(Hash) ? expected : expected.each_with_index.map { |v, i| [i, v] }
+        pairs.each { |key, v| expect_partial([*Array(name), key], v, message) }
         self
       end
 

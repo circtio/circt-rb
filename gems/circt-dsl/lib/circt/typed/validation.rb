@@ -52,13 +52,22 @@ module CIRCT
 
       # This is a conservative elaboration report, independent of any
       # simulator's power-on fill pattern. It is stable across clock steps.
+      def remember_startup
+        @startup_before_randomization ||= unknown_startup
+      end
+
       def unknown_startup(prefix = '')
+        return @startup_before_randomization if prefix.empty? && @startup_before_randomization
         entries = []
         @items.each_with_index do |item, id|
           path = "#{prefix}#{item[:name]}"
           cause = case item[:op]
-                  when :reg then :uninitialized_register unless item[:init]
-                  when :memory then :unwritten_memory
+                  when :reg then :uninitialized_register unless item[:init] || item[:preset]
+                  when :memory then :unwritten_memory unless item[:initial]
+                  when :read
+                    bank = @items.fetch(item[:memory])
+                    path = "#{prefix}#{bank[:name]}.read#{id}"
+                    :synchronous_read if bank[:sync]
                   when :instance
                     entries.concat(@children.fetch(id).unknown_startup("#{path}."))
                     nil
