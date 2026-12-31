@@ -98,9 +98,9 @@ jobs:
           test -f "$bin/circt-worker"
           file "$bin"/*
           if [[ "$(uname -m)" == arm64 ]]; then
-            lipo -verify_arch arm64 "$bin/libcirctio.dylib"
+            lipo "$bin/libcirctio.dylib" -verify_arch arm64
             for worker in circt-worker circt-host circt-host-import; do
-              lipo -verify_arch x86_64 "$bin/$worker"
+              lipo "$bin/$worker" -verify_arch x86_64
             done
           fi
           ruby tools/package_core.rb "$bin" "$RUNNER_TEMP/pkg"
