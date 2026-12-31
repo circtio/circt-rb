@@ -3,9 +3,11 @@
 module CIRCT
   module Typed
     class Definition
-      def compile(monitors: nil)
+      def compile(monitors: nil, clocks: nil)
         raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime' unless defined?(CIRCT::NativeCore)
-        generated = CIRCT::NativeCore.request('build', native_graph(monitors: monitors))
+        graph = native_graph(monitors: monitors)
+        clocks.concat(ClockHarness.attach(graph)) if clocks
+        generated = CIRCT::NativeCore.request('build', graph)
         CIRCT::Design.from_typed_firrtl(generated.fetch('firrtl'), top: name, files: generated.fetch('files'))
       end
     end
@@ -30,6 +32,15 @@ module CIRCT
         superclass.respond_to?(key) ? superclass.public_send(key).dup : empty
       end
 
+      def public_module(value = true)
+        @public_module = !!value
+      end
+
+      def public_module?
+        return @public_module if defined?(@public_module)
+        superclass.respond_to?(:public_module?) && superclass.public_module?
+      end
+
       def module_name(value = nil)
         @module_name = value.to_s if value
         @module_name || name&.split('::')&.last || 'Anonymous'
@@ -45,6 +56,11 @@ module CIRCT
           loc = caller_locations(1, 1).first
           declarations << [kind, name, type, options, [loc.path, loc.lineno]]
         end
+      end
+
+      def flat_io(type, prefix: '')
+        loc = caller_locations(1, 1).first
+        declarations << [:flat_io, nil, type, {prefix: prefix}, [loc.path, loc.lineno]]
       end
 
       def behavior(&block)

@@ -13,12 +13,12 @@ module CIRCT
 
     # Raw simulation leaves initialization and clocking to the caller.
     def self.simulate_raw(component, backend: :ruby, parameters: {}, seed: 1, timeout: nil,
-                          log: $stdout, waves: nil, choices: {}, layers: nil, randomize: nil, **options, &block)
+                          log: $stdout, logs: {}, waves: nil, choices: {}, layers: nil, randomize: nil, **options, &block)
       raise ArgumentError, 'Expected a simulation block' unless block
       if component.is_a?(Class) && component <= CIRCT::TypedRawComponent
         stimulus = lambda do |dut|
           capture = Waves.new(waves, dut) if waves
-          block.call(dut.configure_test(seed: seed, log: log, timeout: timeout, waves: capture))
+          block.call(dut.configure_test(seed: seed, log: log, logs: logs, timeout: timeout, waves: capture))
         ensure
           capture&.close
         end
@@ -26,7 +26,7 @@ module CIRCT
         seed_state(definition, randomize, seed) if randomize
         return definition.simulate(backend: backend, **options, &stimulus)
       end
-      raise ArgumentError, 'Use a typed generator for simulation controls' if waves || timeout || seed != 1 || randomize
+      raise ArgumentError, 'Use a typed generator for simulation controls' if waves || timeout || seed != 1 || randomize || !logs.empty?
       return block.call(component.new(**parameters)) if backend == :ruby && options.empty?
       design = CIRCT.compile(component, frontend: :ruby, parameters: parameters)
       CIRCT::Session.open(design, backend: backend, **options, &block)
@@ -46,7 +46,9 @@ module CIRCT
     # Run identical pin transitions against a Ruby component or a model
     # session. A commit samples pending edges. Other vectors only settle.
     def self.check(dut, vectors)
-      reference = dut.respond_to?(:set_input) && dut.respond_to?(:get_output)
+      # Typed sessions also expose set_input/get_output for compatibility.
+      # Only the original DSL uses propagate for every vector.
+      reference = !dut.is_a?(Typed::PortAccess) && dut.respond_to?(:set_input) && dut.respond_to?(:get_output)
       vectors.each_with_index.map do |vector, index|
         inputs = vector.fetch(:inputs)
         if reference

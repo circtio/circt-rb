@@ -93,8 +93,9 @@ module CIRCT
         check_types(dst.type, src.type)
         raise Error, 'Use attach for analog connections' if dst.type.kind == :analog
         constrain(dst.root, dst.path, src.type)
-        record_driver(dst, src.id)
-        @current << { op: :connect, dst: dst.id, src: src.id, loc: origin }
+        loc = origin
+        record_driver(dst, src.id, loc)
+        @current << { op: :connect, dst: dst.id, src: src.id, loc: loc }
       end
 
       def invalidate(dst)
@@ -106,14 +107,15 @@ module CIRCT
           end
         else
           raise Error, 'Cannot invalidate a source' if dst.direction == :source
-          record_driver(dst, nil)
-          @current << { op: :invalidate, dst: dst.id, loc: origin }
+          loc = origin
+          record_driver(dst, nil, loc)
+          @current << { op: :invalidate, dst: dst.id, loc: loc }
         end
         dst
       end
 
-      def record_driver(dst, id)
-        (@drivers[dst.root] ||= []) << [dst.path, @branches.dup, id]
+      def record_driver(dst, id, location)
+        (@drivers[dst.root] ||= []) << [dst.path, @branches.dup, id, location]
       end
 
       def mux(cond, yes, no)
@@ -121,17 +123,14 @@ module CIRCT
         raise Error, 'Expected a one-bit mux selector' unless cond.type.integer? && cond.width == 1
         yes = coerce_value(yes, no.is_a?(Value) ? no.type : nil)
         no = coerce_value(no, yes.type)
-        check_types(yes.type, no.type)
-        if yes.type.aggregate?
-          result = wire(unique('mux'), yes.type.passive)
+        type = common_type(yes.type, no.type)
+        if type.aggregate?
+          result = wire(unique('mux'), type.passive)
           yes.type.each_leaf do |path, _, _|
             connect(path.reduce(result, :[]), mux(cond, path.reduce(yes, :[]), path.reduce(no, :[])))
           end
           return result
         end
-        width = [yes.width, no.width].max if yes.type.width && no.type.width
-        type = yes.type.with(width: width)
-        type = uint(width) if yes.type.kind == :bool && no.type.kind != :bool
         prim(:mux, type, cond, yes, no)
       end
 

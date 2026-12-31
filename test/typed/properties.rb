@@ -6,6 +6,7 @@ class ProtocolProperties < CIRCT::TypedComponent
   input :req, bool
   input :ack, bool
   behavior do
+    with_disable(:never) { assert_property(!req | ack, name: :handshake) }
     start = ltl(req)
     response = ltl(ack)
     assert_property(start.implies_next(response).clocked_by(clock), name: :next_ack)
@@ -48,6 +49,8 @@ rescue CIRCT::Typed::Unsupported => e
   raise unless e.message.include?('circt_isX')
 end
 
+fir = ProtocolProperties.to_firrtl
+raise 'missing disable until reset' unless fir.include?('circt_has_been_reset')
 ir = ProtocolProperties.export(:hw_mlir)
 sv = ProtocolProperties.to_verilog
 CIRCT::Test.file_check(ir, <<~CHECK)
@@ -67,6 +70,7 @@ CIRCT::Test.file_check(ir, <<~CHECK)
 CHECK
 CIRCT::Test.file_check(sv, <<~CHECK, prefix: 'SV')
   SV-LABEL: module ProtocolProperties
+  SV-DAG: handshake: assert property (@(posedge clock) ~req | ack)
   SV-DAG: next_ack: assert property
   SV-DAG: window: cover property
   SV-DAG: ##[1:4]
@@ -74,7 +78,7 @@ CIRCT::Test.file_check(sv, <<~CHECK, prefix: 'SV')
   SV-DAG: [*2:3]
   SV-DAG: active: assume property
   SV-DAG: <= req;
-  SV-DAG: ack_previous: assert property (@(posedge clock) ~
+  SV-DAG: ack_previous: assert property (@(posedge clock) disable iff ({{[a-zA-Z0-9_]+}}) ~{{[a-zA-Z0-9_]+}} | ack)
 CHECK
 begin
   CIRCT::Test.file_check(sv, 'CHECK: deliberately_absent')

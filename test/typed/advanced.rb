@@ -144,6 +144,18 @@ module Services
     end
   end
 
+  class Caller < CIRCT::TypedRawComponent
+    parameter :unrestricted, default: false
+    input :i, uint(4)
+    output :o, uint(4)
+    behavior do
+      formal_test :Invert, bound: 4
+      child = instance(:inv, ContractCheck)
+      child.i <= (unrestricted ? i : i & 7)
+      o <= child.o
+    end
+  end
+
   class Layered < CIRCT::TypedComponent
     input :valid, bool
     behavior do
@@ -202,6 +214,12 @@ module Services
     end
     proof = ContractCheck.prove(bound: 4)
     raise proof.inspect unless proof.passed? && proof.bound == 4 && proof.checks.size == 1
+    caller = CIRCT::Test.run_test(Caller, :Invert)
+    raise caller.inspect unless caller.passed? && caller.checks.size == 2
+    misuse = CIRCT::Test.run_test(Caller, :Invert, parameters: {unrestricted: true})
+    outcomes = misuse.checks.to_h { |entry| [entry.fetch('test'), entry.fetch('passed')] }
+    raise misuse.inspect unless outcomes == {'ContractCheck_CheckContract_0' => true, 'Invert' => false}
+
     broken = ContractCheck.prove(bound: 4, parameters: {invalid: true})
     raise broken.inspect if broken.passed?
     contains(broken.checks.first.fetch('output'), 'counterexample', 'cycle 0')

@@ -88,11 +88,30 @@ module CIRCT
 
       def ltl(signal) = Temporal.new(self, owned(signal))
 
+      def property_disable(domain)
+        return @disable if @disable.is_a?(Value)
+        return if @disable == :never || !domain.is_a?(Value) || (@current_reset.nil? && !@klass.clocked?)
+        return reset if @disable == :reset
+        @property_history ||= {}
+        @property_history[[domain.id, reset.id]] ||= !intrinsic(:circt_has_been_reset, domain, reset, returns: bool)
+      end
+      private :property_disable
+
       %i[assert assume cover].each do |kind|
-        define_method(:"#{kind}_property") do |prop, enable: nil, name: nil|
-          signal = prop.is_a?(Temporal) ? prop.signal : prop
-          if prop.is_a?(Temporal) && prop.disable
-            allowed = !prop.disable.as_uint.as_bool
+        define_method(:"#{kind}_property") do |prop, enable: nil, name: nil, clock: nil|
+          prop = ltl(prop) unless prop.is_a?(Temporal)
+          signal = owned(prop.signal)
+          op = @items.fetch(signal.id)
+          if op[:op] == :intrinsic && op[:name] == :circt_ltl_clock
+            domain = @values.fetch(op.fetch(:args).last)
+            raise Error, 'Property clock already specified' if clock && clock.id != domain.id
+          elsif (domain = clock || @current_clock || (@klass.clocked? && self.clock))
+            signal = prop.clocked_by(domain).signal
+          end
+          guard = prop.disable || property_disable(domain)
+          enable = coerce_value(enable, bool) unless enable.nil?
+          if guard
+            allowed = !guard.as_uint.as_bool
             enable = enable ? allowed & enable : allowed
           end
           intrinsic(:"circt_verif_#{kind}", *[signal, enable].compact, parameters: name ? {label: name.to_s} : {})

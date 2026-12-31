@@ -18,6 +18,24 @@ module CIRCT
 
     TestResult = Struct.new(:cycles, :seed, :coverage, keyword_init: true)
 
+    # FIRRTL markers are also executable by name. Preserve arbitrary
+    # metadata on export. Forward only recognized controls to the runner.
+    def self.run_test(generator, name, parameters: {}, choices: {}, layers: nil, **options)
+      design = generator.elaborate(choices: choices, layers: layers, **parameters)
+      test = design.tests.find { |marker| marker[:name] == name.to_sym }
+      raise ArgumentError, "Unknown test #{name} on #{design.name}" unless test
+      config = {parameters: parameters, choices: choices, layers: layers}
+      if test[:kind] == :formal
+        controls = test[:params].slice(:bound)
+        generator.prove(**config, **controls, **options)
+      else
+        controls = test[:params].slice(:max_cycles, :init_cycles, :seed, :timeout)
+        simulate_test(generator, **config, **controls, **options)
+      end
+    rescue Typed::Error => e
+      raise e.class, "#{name}: #{e.message}", e.backtrace
+    end
+
     def self.simulate_test(generator, max_cycles:, init_cycles: 1, **options)
       simulate_raw(generator, **options) do |dut|
         dut.reset(:init, cycles: init_cycles)

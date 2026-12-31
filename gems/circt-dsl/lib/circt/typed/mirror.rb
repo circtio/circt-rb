@@ -107,11 +107,11 @@ module CIRCT
            Typed.input_leaf?(value, member)
           return parent.drivers(@instance, [@design.items[id][:name], *member])
         end
-        Array(@design.drivers[id]).filter_map do |path, guards, src|
+        Array(@design.drivers[id]).filter_map do |path, guards, src, loc|
           next unless path.size == member.size && path.zip(member).all? { |a, b| a.is_a?(Value) || a == b }
           predicates = guards.map { |index, positive| [signal(index), positive].freeze }
           path.zip(member).each { |a, b| predicates << [signal(a.id), b].freeze if a.is_a?(Value) }
-          Driver.new(source: signal(src), guards: predicates.freeze, location: signal(src)&.source_location).freeze
+          Driver.new(source: signal(src), guards: predicates.freeze, location: loc&.dup&.freeze).freeze
         end
       end
 

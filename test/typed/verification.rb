@@ -15,7 +15,7 @@ class GuardedChild < CIRCT::TypedComponent
     when_(request) do
       assert(amount < 100, 'limit exceeded', name: :limit)
       cover(amount == 17, name: :seventeen)
-      printf("amount=%d\n", amount)
+      printf("amount=%0d\n", amount)
     end
     assert_next(request, done, 'no acknowledgement', name: :next_ack)
   end

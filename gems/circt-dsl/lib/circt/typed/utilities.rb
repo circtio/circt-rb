@@ -145,6 +145,28 @@ module CIRCT
       end
 
       def fill_interleaved(n, value) = cat(*bools(value).reverse.map { |bit| fill(n, bit) })
+      def and_each(enable, value)
+        mux(enable, owned(value), lit(0).as_type_of(value))
+      end
+
+      def scan_left_or(value) = scan_or(value, :left)
+      def scan_right_or(value) = scan_or(value, :right)
+
+      def scan_or(value, direction)
+        width = owned(value).type.width
+        unless %i[uint bool].include?(value.type.kind) && width&.positive?
+          raise Error, 'Bit scans require a sized unsigned integer'
+        end
+        distance = 1
+        while distance < width
+          shifted = direction == :left ? (value << distance).take(width) : (value >> distance)
+          value |= shifted
+          distance *= 2
+        end
+        value
+      end
+      private :scan_or
+
       def reverse(value) = cat(*bools(value))
       def binary_to_gray(value) = value ^ (value >> 1)
 

@@ -12,9 +12,10 @@ module CIRCT
       def finished? = !!@finished
       def context = "#{backend} #{definition.name} cycle=#{cycle} seed=#{seed}"
 
-      def configure_test(seed: 1, log: $stdout, timeout: nil, waves: nil)
+      def configure_test(seed: 1, log: $stdout, logs: {}, timeout: nil, waves: nil)
         raise Error, 'Invalid simulation seed' unless seed.is_a?(Integer)
         raise Error, 'Invalid cycle timeout' if timeout && !(timeout.is_a?(Integer) && timeout.positive?)
+        @logs = logs
         @seed, @log, @timeout, @waves = seed, log, timeout, waves
         @random = Random.new(seed)
         mark = lambda do |d, path|
@@ -117,15 +118,8 @@ module CIRCT
           case kind
           when :cover
             coverage[label] += 1 if values.first == 1
-          when :printf
-            data = values.each
-            text = event[:message].gsub(/%[%bdhc]/) do |format|
-              next '%' if format == '%%'
-              number = data.next
-              raise UnknownValue, "#{context} #{label} prints an undefined value" if number.nil?
-              format == '%h' ? number.to_s(16) : format % number
-            end
-            (@log || $stdout).write(text)
+          when :printf, :flush
+            print_monitor(event, values)
           when :stop
             @finished = true
             raise Failure, "#{context} #{label} exit=#{event[:code]} at #{event[:loc].join(':')}" unless event[:code].zero?

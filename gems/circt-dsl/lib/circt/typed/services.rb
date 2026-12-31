@@ -5,6 +5,11 @@ module CIRCT
   # downstream project or be supplied inline as a SystemVerilog file.
   class TypedExternal < TypedRawComponent
     class << self
+      def raw_param(text)
+        raise Typed::Error, 'Expected a single-line parameter' unless text.is_a?(String) && !text.empty? && !text.match?(/[[:cntrl:]]/)
+        {raw: text.dup.freeze}.freeze
+      end
+
       def external(defname, parameters: {})
         @defname, @external_parameters = defname, parameters
       end
@@ -19,7 +24,12 @@ module CIRCT
 
       def external_definition(context)
         params = (@external_parameters || {}).transform_values do |value|
-          value.is_a?(Proc) ? context.instance_exec(&value) : value
+          value = context.instance_exec(&value) if value.is_a?(Proc)
+          if value.is_a?(Integer) && !value.between?(-(1 << 63), (1 << 64) - 1)
+            {integer: value.to_s}
+          else
+            value
+          end
         end
         {defname: @defname || module_name, inline: @inline_rtl, parameters: params}.compact
       end
@@ -39,13 +49,14 @@ module CIRCT
     end
 
     class Definition
-      attr_reader :variants, :layers, :option_groups, :declared_layers
+      attr_reader :variants, :layers, :option_groups, :declared_layers, :tests
 
       def setup_services(choices, layers)
         @selections = choices.transform_keys(&:to_sym).transform_values(&:to_sym)
         @enabled_layers = layers&.map(&:to_s)
         @variants, @layers, @option_groups, @declared_layers = {}, {}, {}, []
-        @objects, @annotations, @special = [], [], []
+        @objects, @annotations, @special, @tests = [], [], [], []
+        @property_assertions = []
         @special << :external if @klass <= TypedExternal
       end
 
@@ -59,7 +70,10 @@ module CIRCT
       def module_options
         external = @klass.external_definition(self) if @klass <= TypedExternal
         options = {objects: @objects, annotations: @annotations, external: external}
+        options[:property_assertions] = @property_assertions unless @property_assertions.empty?
         options[:domains] = domain_graph if @domains
+        options[:public] = true if @klass.public_module?
+        options[:tests] = tests unless tests.empty?
         options
       end
 
@@ -72,7 +86,8 @@ module CIRCT
       end
 
       def child_definition(generator, params)
-        child = Definition.new(generator, params, ancestors: @ancestors, choices: @selections, layers: @enabled_layers)
+        child = Definition.new(generator, params, ancestors: @ancestors, choices: @selections,
+                               layers: @enabled_layers, prefix: @module_prefix)
         @option_groups.merge!(child.option_groups)
         @declared_layers.concat(child.declared_layers)
         child
@@ -135,7 +150,13 @@ module CIRCT
 
       def check_statements
         checks.map do |event|
-          stmt = event.reject { |key, _| key == :layer }
+          stmt = event.except(:layer, :display, :filename)
+          if (file = event[:filename])
+            stmt[:file] = file.firrtl
+            stmt[:file_args] = file.fields.map(&:id)
+            stmt[:args] = stmt[:args].drop(stmt[:file_args].size)
+          end
+          stmt[:message] = event[:display].firrtl if event[:display]
           event[:layer].to_s.split('.').reverse_each do |name|
             stmt = {op: :layer, name: name, body: [stmt], loc: event[:loc]}
           end
@@ -168,8 +189,9 @@ module CIRCT
         writable = target.type.kind == :rw_probe
         @special << :rw_probe if writable
         ref = add(target.type, op: :probe, arg: value.id, writable: writable)
-        record_driver(target, ref.id)
-        @current << {op: :define, dst: target.id, src: ref.id, loc: origin}
+        loc = origin
+        record_driver(target, ref.id, loc)
+        @current << {op: :define, dst: target.id, src: ref.id, loc: loc}
         target
       end
 
@@ -203,30 +225,6 @@ module CIRCT
         nil
       end
 
-      def property_object(name, class_name, **fields)
-        raise Error, 'An object must have fields' if fields.empty?
-        @objects << {name: name, class: class_name, fields: fields.transform_values { |v| property(v) }}
-        {kind: :reference, name: name, class: class_name}.freeze
-      end
-
-      def property_path(signal)
-        {kind: :path, value: "OMReferenceTarget:~#{name}|#{name}>#{signal_name(signal)}"}.freeze
-      end
-
-      def property(value)
-        case value
-        when Integer then {kind: :integer, value: value.to_s}
-        when Float then {kind: :double, value: value}
-        when String then {kind: :string, value: value}
-        when true, false then {kind: :bool, value: value}
-        when Array then {kind: :list, items: value.map { |v| property(v) }}
-        when Hash
-          raise Error, 'Expected object reference or property path' unless %i[reference path].include?(value[:kind])
-          value
-        else raise Error, "Unsupported property #{value.class}"
-        end
-      end
-
       def signal_name(signal)
         item = @items.fetch(owned(signal).id)
         unless %i[input output node wire reg memory instance].include?(item[:op])
@@ -245,9 +243,57 @@ module CIRCT
         signal
       end
 
+      def with_module_prefix(prefix, separator: '_', absolute: false)
+        previous = @module_prefix
+        unless /\A[a-zA-Z_]\w*\z/.match?(prefix.to_s) && /\A\w*\z/.match?(separator)
+          raise Error, 'Invalid module prefix'
+        end
+        @module_prefix = "#{previous unless absolute}#{prefix}#{separator}"
+        yield
+      ensure
+        @module_prefix = previous
+      end
+
+      def dedup_group(group)
+        raise Error, 'Expected a nonempty dedup group' if group.to_s.empty?
+        @annotations << {kind: :dedup_group, group: group.to_s}
+      end
+
       def inline_module = @annotations << {kind: :inline}
       def flatten_module = @annotations << {kind: :flatten}
       def no_dedup = @annotations << {kind: :no_dedup}
+    end
+  end
+end
+
+module CIRCT
+  module Typed
+    class Definition
+      def simulation_test(name, **params) = mark_test(:simulation, name, params)
+      def formal_test(name, **params) = mark_test(:formal, name, params)
+
+      private
+
+      def mark_test(kind, label, params)
+        unless label.to_s.match?(/\A[a-zA-Z_]\w*\z/) && @tests.none? { |t| t[:name] == label.to_sym }
+          raise Error, "Expected a unique test name, got #{label.inspect}"
+        end
+        @tests << {kind: kind, name: label.to_sym, params: test_parameter(params), loc: origin}.freeze
+      end
+
+      def test_parameter(value)
+        case value
+        when Integer then return value if value.between?(-(1 << 63), (1 << 64) - 1)
+        when Float then return value if value.finite?
+        when String then return value.dup.freeze
+        when Array then return value.map { |v| test_parameter(v) }.freeze
+        when Hash
+          if value.keys.all? { |k| k.to_s.match?(/\A[a-zA-Z_]\w*\z/) }
+            return value.transform_values { |v| test_parameter(v) }.freeze
+          end
+        end
+        raise Error, "Invalid #{value.inspect} in test parameters"
+      end
     end
   end
 end

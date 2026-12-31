@@ -95,7 +95,7 @@ module CIRCT
 
       def async_input?(instance, name)
         driver = @definition.drivers.fetch(instance, []).reverse_each.find { |path, _, _| path == [name] }
-        driver && async?(driver.last)
+        driver && async?(driver.fetch(2))
       end
 
       def driver(id, path, hold = nil)
@@ -283,11 +283,24 @@ module CIRCT
       def expect(name, expected, message = nil)
         actual = peek(name)
         type = pin(name).then { |p, path| p.type[*path] }
-        expected = type.code(expected) unless type.aggregate?
-        return self if actual == expected
+        return self if expectation_matches?(type, actual, expected)
         loc = caller_locations(1, 1).first
         raise Failure, "#{context} #{name} expected=#{expected} actual=#{actual} #{message} at #{loc.path}:#{loc.lineno}"
       end
+
+      # A full aggregate expectation must include every field. Interpret
+      # Boolean and enum literals at each leaf exactly as for a scalar.
+      def expectation_matches?(type, actual, expected)
+        return actual == type.code(expected) unless type.aggregate?
+        if actual.is_a?(Array)
+          return false unless expected.is_a?(Array) && expected.size == actual.size
+          actual.each_index.all? { |i| expectation_matches?(type[i], actual[i], expected[i]) }
+        else
+          return false unless expected.is_a?(Hash) && expected.size == actual.size
+          actual.all? { |key, v| expected.key?(key) && expectation_matches?(type[key], v, expected.fetch(key)) }
+        end
+      end
+      private :expectation_matches?
 
       def step(*clocks, cycles: 1)
         clocks = [:clock] if clocks.empty?

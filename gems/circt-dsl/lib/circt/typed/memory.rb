@@ -65,6 +65,10 @@ module CIRCT
         end
       end
 
+      # Preserve the logical leaf order for clients that emit an object
+      # model with paths to every physical FIRRTL memory.
+      def bank_paths = @banks.values.map { |bank| @owner.property_path(bank) }.freeze
+
       def read(address, enable: true, clock: nil)
         addr, cond, clk = port(address, enable, clock)
         result = @owner.wire(@owner.unique('word'), type) if type.aggregate?

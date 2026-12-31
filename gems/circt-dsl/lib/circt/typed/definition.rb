@@ -9,9 +9,10 @@ module CIRCT
       include Types
       attr_reader :checks, :name, :params, :items, :values, :types, :ports, :body, :drivers, :children, :klass, :loc
 
-      def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil)
+      def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil, prefix: '')
         @klass = klass
-        @name = (top_name || klass.module_name).to_s
+        @module_prefix = prefix
+        @name = (top_name || (klass <= TypedExternal ? klass.module_name : prefix + klass.module_name)).to_s
         @items, @types, @values, @body, @branches = [], [], [], [], []
         @names, @ports, @children, @drivers = {}, {}, {}, {}
         @checks = []
@@ -99,6 +100,10 @@ module CIRCT
       def declare(op, name, type, loc: origin, **opts)
         raise Error, "Expected hardware type for #{name}" unless type.is_a?(Type)
         type = type.resolve(self)
+        if @without_io && %i[io flat_io input output].include?(op)
+          raise Error, 'Cannot declare a port inside without_io'
+        end
+        return flat_io(type, **opts, loc: loc) if op == :flat_io
         if op == :io
           op = type.flipped? ? :input : :output
         elsif %i[input output].include?(op)
@@ -118,6 +123,23 @@ module CIRCT
       def input(name, type) = declare(:input, name, type)
       def output(name, type) = declare(:output, name, type)
       def io(name, type) = declare(:io, name, type)
+
+      # Expose a record's members as ports, keeping the directions of
+      # nested fields relative to the enclosing record.
+      def flat_io(type, prefix: '', loc: origin)
+        raise Error, 'flat_io needs a bundle' unless type.is_a?(Type) && type.fields
+        type.fields.to_h do |key, field|
+          ty = type.flipped? ? field.flipped : field
+          [key, declare(:io, :"#{prefix}#{key}", ty, loc: loc)]
+        end.freeze
+      end
+
+      def without_io
+        previous, @without_io = @without_io, true
+        yield
+      ensure
+        @without_io = previous
+      end
 
       def wire(name, type, default: nil)
         value = declare(:wire, name, type)
@@ -286,6 +308,7 @@ module CIRCT
             body.concat(mod.check_statements)
           end
           data = mod.module_options.merge(items: items, body: body, loc: mod.loc)
+          data.delete(:tests) if monitors
           name = mod.name
           if !mod.equal?(self)
             match = modules.find { |m| m[:generator] == name && data.all? { |k, v| m[k] == v } }

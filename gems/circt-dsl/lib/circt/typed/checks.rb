@@ -11,16 +11,50 @@ module CIRCT
         end
       end
 
-      def printf(format, *values, **options)
-        fields = format.scan(/%(?:%|[bdhxc])/).reject { |v| v == '%%' }
-        if fields.size != values.size || format.gsub(/%(?:%|[bdhxc])/, '').include?('%')
-          raise Error, 'Expected one printf argument for each %b, %d, %h, %x or %c'
+      def with_disable(condition)
+        previous = @disable
+        if condition.is_a?(Value)
+          raise Error, 'Expected a one-bit disable' unless owned(condition).type.integer? && condition.width == 1
+        elsif !%i[before_reset never reset].include?(condition)
+          raise Error, "Unknown disable option #{condition.inspect}"
         end
-        args = values.map { |v| coerce_value(v).as_uint.id }
-        verification(:printf, message: format.gsub('%x', '%h'), args: args, **options)
+        @disable = condition
+        yield
+      ensure
+        @disable = previous
       end
 
+      def disable(clock: self.clock, default: :reset)
+        case option = @disable || default
+        when :never then nil
+        when :reset then reset.as_uint.as_bool if @current_reset || @klass.clocked?
+        when :before_reset
+          return unless @current_reset || @klass.clocked?
+          @seen_reset ||= {}
+          @seen_reset[[clock.id, reset.id]] ||= reset_disable(clock)
+        else option
+        end
+      end
+
+      # The reset history belongs to a clock domain. It must update even
+      # when the first use appears inside a conditional verification block.
+      def reset_disable(clock)
+        previous = [@current, @branches]
+        @current, @branches = @body, []
+        asserted = reset.as_uint.as_bool
+        seen = reg(unique('seen_reset'), bool, clock: clock, preset: false)
+        seen <= seen | asserted
+        !seen | asserted
+      ensure
+        @current, @branches = previous
+      end
+      private :reset_disable
+
       def stop(code = 0, **options)
+        if code.is_a?(String)
+          printf(code.gsub('%', '%%'), **options.except(:name))
+          code = 0
+        end
         raise Error, 'Invalid exit code' unless code.is_a?(Integer) && code.between?(0, 255)
         verification(:stop, code: code, **options)
       end
@@ -31,7 +65,7 @@ module CIRCT
         raise Error, "Invalid verification label #{label}" unless label.match?(/\A[a-zA-Z_]\w*\z/)
         raise Error, "Duplicate verification label #{label}" if @checks.any? { |s| s[:name] == label }
         active = guarded(enable)
-        disable = reset.as_uint.as_bool if disable.nil? && (@current_reset || @klass.clocked?)
+        disable = self.disable(clock: clock) if disable.nil?
         active &= !coerce_value(disable, bool) unless disable.nil?
         @checks << {op: :verify, kind: kind, name: label, clock: clock.id, enable: active.id, loc: origin, layer: @active_layer, **fields}
         nil

@@ -49,6 +49,7 @@ module CIRCT
       parameter :masked, default: false
       parameter :initial, default: nil
       parameter :port_clocks, default: false
+      parameter :description, default: false
 
       behavior do
         counts = [read_ports, write_ports, readwrite_ports]
@@ -62,6 +63,13 @@ module CIRCT
         writes = control.merge(data: word)
         writes[:mask] = vec(word.length, bool) if masked
         bank = sync_read_mem(:storage, word, depth: depth, read_under_write: read_under_write, initial: initial)
+        if description
+          paths = bank.bank_paths
+          property_object(:description, :SRAMDescription, depth: depth, width: word.width, masked: masked,
+                          read: read_ports, write: write_ports, readwrite: readwrite_ports,
+                          maskGranularity: masked ? word.element.width : 0,
+                          hierarchy: paths.first, bankPaths: paths)
+        end
         if read_ports.positive?
           io(:readers, flipped(vec(read_ports, bundle(**control, data: flipped(word))))).each do |port|
             port.data <= bank.read(port.address, enable: port.enable, clock: port_clocks ? port.clk : clock)

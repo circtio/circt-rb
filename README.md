@@ -65,9 +65,9 @@ with Git symlinks enabled. If you already have
 start in `packages/circt-rb` and skip the clone commands.
 
 ```sh
-git clone https://github.com/circtio/circt-rb.git
+git clone --branch codex/chisel-parity https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
-git -C circt-host checkout --detach 7bdc3ff335e936cc8358b6f241d92bd0bbf01e88
+git -C circt-host checkout --detach dc5c6733eb546b9bc50dea17fb642adb38acc387
 git clone https://github.com/circtio/circt-runtime.git
 git -C circt-runtime checkout --detach 173071bb2db074ad3d11370dc509049cd7c57894
 cd circt-rb
@@ -140,6 +140,56 @@ circuits use `sim.step(:clk)` or pass `commit: true` on a test vector that
 drives a rising edge. The [counter check](test/conformance.rb) reuses one
 set of vectors on a Ruby component and a saved, reloaded model with an
 empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
+
+## Write a typed generator
+
+Use the source checkout above for this API. The RubyGems prerelease predates
+typed generators. In IRB, load `circt/dsl` to run the following example
+without Rust, CIRCT or Scala.
+
+```ruby
+require 'circt/dsl'
+
+class Adder < CIRCT::TypedRawComponent
+  parameter :bits, default: 8
+  input :a, uint(:bits)
+  input :b, uint(:bits)
+  output :sum, uint
+  output :with_carry, uint
+  behavior do
+    sum <= a + b
+    with_carry <= a.add_full(b)
+  end
+end
+
+dut = Adder.new(bits: 4)
+dut.poke(:a, 15).poke(:b, 1)
+dut.expect(:sum, 0).expect(:with_carry, 16)
+```
+
+`TypedRawComponent` declares only the requested ports. `TypedComponent`
+also adds `clock` and `reset`. The typed API follows Chisel's wrapping
+addition rule. Choose `add_full` when migrating a growing addition from
+`CIRCT::Component`. The compiler infers four and five bits respectively for
+the two outputs above. Existing generators retain their original behavior.
+
+With the compiler installed, run the same inputs through a compiled engine.
+
+```ruby
+require 'circt'
+
+CIRCT::Test.simulate_raw(Adder, parameters: {bits: 4}, backend: :verilator) do |sim|
+  sim.poke(:a, 15).poke(:b, 1)
+  sim.expect(:sum, 0).expect(:with_carry, 16)
+end
+puts Adder.to_firrtl(parameters: {bits: 4})
+```
+
+Use `circt/components` for queues, arbiters and memories. Use
+`CIRCT::Test.simulate` to reset a clocked generator before the first
+sample. See the [typed guide](https://github.com/circtio/circt-docs/blob/codex/chisel-parity/docs/public/basics/typed-generators.md)
+and [compatibility table](https://github.com/circtio/circt-docs/blob/codex/chisel-parity/docs/public/reference/chisel-compatibility.md)
+for executable examples and simulator limits.
 
 ## Inspect or supply FIRRTL
 

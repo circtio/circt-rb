@@ -8,6 +8,8 @@ class CountHarness < CIRCT::Test::Harness
   parameter :limit, default: 4
   parameter :good, default: true
   test do
+    simulation_test :DefaultRun, max_cycles: 5, seed: 33
+    simulation_test :Brief, max_cycles: 1
     count = reg(:count, uint(8), init: 0)
     count <= count + 1
     done <= (count == limit)
@@ -40,6 +42,11 @@ def random_trace(backend, seed)
   samples = []
   CIRCT::Test.simulate(PayloadHarness, backend: backend, waves: log, seed: seed) do |dut|
     dut.disable_waves
+    packet = {token: 1 << 66, n: -3, flavor: :cherry}
+    words = Array.new(3, packet)
+    dut.poke(:items, words).expect(:echo, words)
+    must_fail(CIRCT::Test::Failure, /echo/) { dut.expect(:echo, [packet]) }
+    must_fail(CIRCT::Test::Failure, /echo/) { dut.expect([:echo, 1], token: 1 << 66) }
     6.times do
       dut.randomize_inputs
       data = dut.peek(:items)
@@ -76,5 +83,9 @@ ENV.fetch('BACKENDS', 'ruby').split(',').map(&:to_sym).each do |backend|
   must_fail(CIRCT::Test::Timeout, /CountHarness.*done/) do
     CIRCT::Test.simulate_test(CountHarness, backend: backend, max_cycles: 1)
   end
+  marked = CIRCT::Test.run_test(CountHarness, :DefaultRun, backend: backend, parameters: {limit: 3})
+  raise unless marked.cycles == 3 && marked.seed == 33
+  must_fail(CIRCT::Test::Timeout, /Brief/) { CIRCT::Test.run_test(CountHarness, :Brief, backend: backend) }
+  must_fail(ArgumentError, /Missing/) { CIRCT::Test.run_test(CountHarness, :Missing, backend: backend) }
   puts "Checked test harness results, failure, timeout, tracing and repeatable typed stimulus on #{backend}."
 end
