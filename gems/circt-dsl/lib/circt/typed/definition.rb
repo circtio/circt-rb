@@ -263,7 +263,10 @@ module CIRCT
           owned(key)
           raise Error, 'Dynamic indices require an unsigned index and a vector' unless type.kind == :vec && %i[uint bool].include?(key.type.kind)
           raise Error, 'Cannot index an empty vector' if type.length.zero?
-          key = key.resize([(type.length - 1).bit_length, 1].max)
+          # A single lane has no address bits. Keep it a static selection
+          # so a dynamic write also counts as driving the entire vector.
+          return select_member(value, 0) if type.length == 1
+          key = key.resize((type.length - 1).bit_length)
           expr = { op: :index, by: key.id }
           selected = type.element
         elsif type.kind == :vec

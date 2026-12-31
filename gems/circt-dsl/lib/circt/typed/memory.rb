@@ -151,7 +151,9 @@ module CIRCT
         end
         addr = @owner.coerce_value(address)
         raise Error, 'Expected unsigned address' unless %i[uint bool].include?(addr.type.kind)
-        [addr.resize([(depth - 1).bit_length, 1].max), @owner.guarded(enable), clk]
+        # FIRRTL still expects a one-bit port on a single-word memory.
+        index = depth == 1 ? @owner.lit(0, width: 1) : addr.resize((depth - 1).bit_length)
+        [index, @owner.guarded(enable), clk]
       end
     end
 
