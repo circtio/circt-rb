@@ -46,6 +46,10 @@ Dir.mktmpdir('circt-cli') do |dir|
   run.call('examples', 'mos6502', '--build', error: 'circt-mos6502')
   run.call('examples', 'apple2', error: 'CIRCT_EXAMPLES_ROOT')
 
+  %w[sparc-t2 a2o boom].each do |board|
+    run.call('examples', board, 'demo', error: 'CIRCT_EXAMPLES_ROOT')
+  end
+
   if compile
     run.call('export', 'arithmetic/half_adder', '--lang', 'verilog', '--out', 'rtl')
     verilog = File.read(File.join(dir, 'rtl', 'half_adder.v'))

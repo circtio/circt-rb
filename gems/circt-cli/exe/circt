@@ -427,6 +427,9 @@ def show_examples_help
         ao486         AO486 CIRCT import/parity workflow
         sparc64       SPARC64 CIRCT import workflow
         sparc-t1      Eight-core OpenSPARC T1 import and Sun diagnostics
+        sparc-t2      OpenSPARC T2 strand selection and eight-strand FPGA core
+        a2o           IBM A2O instruction tags and POWER program comparison
+        boom          SonicBOOM branch recovery, renaming and RV64 program comparison
         riscv-mini    Berkeley Chisel RISC-V core import and program tests
 
       Examples:
@@ -439,6 +442,9 @@ def show_examples_help
         #{command_name} examples ao486 import --out examples/ao486/import
         #{command_name} examples sparc64 import
         #{command_name} examples sparc-t1 verify
+        #{command_name} examples sparc-t2 demo
+        #{command_name} examples a2o check
+        #{command_name} examples boom demo
         #{command_name} examples riscv-mini check
 
     Run '#{command_name} examples <subcommand> --help' for more information.
@@ -655,7 +661,7 @@ def handle_examples(args)
     handle_examples_ao486(args)
   when 'sparc64'
     handle_examples_sparc64(args)
-  when 'sparc-t1', 'riscv-mini'
+  when 'sparc-t1', 'riscv-mini', 'sparc-t2', 'a2o', 'boom'
     script = RHDL::CLI::Config.example_file!("#{subcommand.tr('-', '_')}/bin/#{subcommand}")
     exec(script, *args)
   when '-h', '--help', 'help', nil
