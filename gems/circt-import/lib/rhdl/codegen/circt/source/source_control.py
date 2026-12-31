@@ -176,17 +176,27 @@ class Processes(Expressions):
         flag = self.number(test)
         if flag is not None:
             return yes() if flag else no()
+        state = self.enter_alternative(test, yes)
+        no()
+        self.merge_alternative(*state)
+
+    def enter_alternative(self, test, yes):
+        """Evaluate the true branch and set up the false branch."""
         old = self.reads, self.pending, self.assigned
         guard = self.guard
 
-        def branch(body, condition):
+        def branch(condition):
             self.reads, self.pending, self.assigned = (part.copy() for part in old)
             self.guard = self.binary("&", 1, guard, condition)
-            body()
-            return self.reads, self.pending, self.assigned
 
-        taken = branch(yes, test)
-        other = branch(no, self.negate(test))
+        branch(test)
+        yes()
+        taken = self.reads, self.pending, self.assigned
+        branch(self.negate(test))
+        return test, old, taken, guard
+
+    def merge_alternative(self, test, old, taken, guard):
+        other = self.reads, self.pending, self.assigned
         self.guard = guard
         self.reads, self.pending, self.assigned = old
         for result, t, f in zip(old[:2], taken[:2], other[:2]):
@@ -237,21 +247,33 @@ class Processes(Expressions):
         masked = self.binary("&", bits, selector, self.literal(mask, bits))
         return self.binary("==", 1, masked, self.literal(data, bits))
 
-    def case(self, stmt, selector, index=0):
+    def case(self, stmt, selector):
         mode = stmt.condition.name
         if mode not in ("Normal", "WildcardXOrZ", "WildcardJustZ"):
             self.fail(stmt, "Unsupported case condition " + mode)
-        if index == len(stmt.items):
-            return self.statement(stmt.defaultCase)
-        item = stmt.items[index]
-        if mode == "Normal" and index == len(stmt.items) - 1 and stmt.defaultCase is None:
-            values = {self.number(self.expr(e)) for group in stmt.items for e in group.expressions}
-            if None not in values and len(values) == 1 << stmt.expr.type.bitWidth:
-                return self.statement(item.stmt)
-        match = self.literal(0, 1)
-        for expr in item.expressions:
-            match = self.binary("|", 1, match, self.case_match(selector, expr, mode))
-        self.fork(match, lambda: self.statement(item.stmt), lambda: self.case(stmt, selector, index + 1))
+        # Evaluate each arm under the unmatched guard, then join inside out.
+        # This preserves first-match priority, including overlapping wildcard
+        # patterns, without recursing through large generated lookup tables.
+        alternatives = []
+        for index, item in enumerate(stmt.items):
+            if mode == "Normal" and index == len(stmt.items) - 1 and stmt.defaultCase is None:
+                values = {self.number(self.expr(e)) for group in stmt.items for e in group.expressions}
+                if None not in values and len(values) == 1 << stmt.expr.type.bitWidth:
+                    self.statement(item.stmt)
+                    break
+            match = self.literal(0, 1)
+            for expr in item.expressions:
+                match = self.binary("|", 1, match, self.case_match(selector, expr, mode))
+            flag = self.number(match)
+            if flag is None:
+                alternatives.append(self.enter_alternative(match, lambda: self.statement(item.stmt)))
+            elif flag:
+                self.statement(item.stmt)
+                break
+        else:
+            self.statement(stmt.defaultCase)
+        for state in reversed(alternatives):
+            self.merge_alternative(*state)
 
     def declare_local(self, sym):
         name = self.name(sym)
