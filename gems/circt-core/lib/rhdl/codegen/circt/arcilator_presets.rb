@@ -11,11 +11,7 @@ module RHDL
         # The host packs array registers with initial values on a private
         # copy. Keep the original file when no register needs conversion.
         def prepare(input_path, output_path)
-          packed = Host.run('arc-presets', File.binread(input_path))
-          return input_path if packed.empty?
-
-          File.binwrite(output_path, packed)
-          output_path
+          NativeCore.request('rtl.arc-presets', input_path: input_path.to_s, output_path: output_path.to_s)
         end
 
         # The optional initializer is part of the state layout. It must run
