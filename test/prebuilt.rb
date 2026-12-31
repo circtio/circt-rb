@@ -31,7 +31,7 @@ PackageConsumer.with_home(external) do |home, env|
           connect out, add(a, b)
     FIR
     design = CIRCT.compile(input, frontend: :firrtl)
-    abort 'Wrong compiler' unless CIRCT::NativeCore.bin_dir == ARGV.fetch(0)
+    abort 'Wrong compiler' unless File.identical?(CIRCT::NativeCore.bin_dir, ARGV.fetch(0))
     abort 'Wrong result' unless design.interface.last.width == 9 && design.firrtl == input
     abort 'Broken projection' unless design.operations.any? { |op| op.name == 'comb.add' }
     abort 'Missing plan' unless design.native_plan(backend: :interpreter, target: 'native', model_id: nil).start_with?('RHDP')

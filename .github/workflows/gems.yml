@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: 8ab866c8f4723fa79532cec0a9a7f69625e78d3a
+          ref: 932e219c4702616ffc79b5bd2c11f1d3fe4c5324
           path: circt-host
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: 8ab866c8f4723fa79532cec0a9a7f69625e78d3a
+          ref: 932e219c4702616ffc79b5bd2c11f1d3fe4c5324
           path: circt-host
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
@@ -103,5 +103,8 @@ jobs:
               lipo "$bin/$worker" -verify_arch x86_64
             done
           fi
+          cc -Wall -Wextra -Werror -I ../circt-host/include ../circt-host/test/session.c \
+            -L"$bin" -lcirctio -Wl,-rpath,"$bin" -o "$RUNNER_TEMP/circt-session"
+          DYLD_LIBRARY_PATH="$bin" "$RUNNER_TEMP/circt-session" "$bin" arcilator ""
           ruby tools/package_core.rb "$bin" "$RUNNER_TEMP/pkg"
           ruby test/prebuilt.rb "$RUNNER_TEMP"/pkg/circt-core-*.gem

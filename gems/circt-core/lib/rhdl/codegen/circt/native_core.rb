@@ -151,18 +151,26 @@ module RHDL
             name = 'capabilities'
             id = lib.circtio_request(ctx, name, name.bytesize, '{}', 2)
             caps = JSON.parse(read(lib, id, RuntimeError))
-            unless caps['protocol'] == PROTOCOL && caps['release'] == Verifier::RELEASE && caps['builder'] && caps['import']
+            unless caps['protocol'] == PROTOCOL && caps['release'] == Verifier::RELEASE &&
+                   caps['builder'] && caps['import'] && caps['verification']
               raise "Incompatible CIRCT compiler protocol in #{bin}"
             end
           end
         end
         private_class_method :check_protocol
 
-        def with_context(api = library)
+        def with_context(api = library, check: nil)
           bin = buffer(bin_dir)
           context = api.circtio_context_create(bin, bin.bytesize)
           raise 'Failed to allocate native compiler context' if context.zero?
 
+          # Separate installation errors from bad input using the same
+          # executable identity and version cache as the native compiler.
+          if check
+            format = buffer(check.to_s)
+            op = 'check-tools'
+            read(api, api.circtio_request(context, op, op.bytesize, format, format.bytesize), RuntimeError)
+          end
           yield api, context
         ensure
           api.circtio_release(context) if context && !context.zero?
@@ -182,10 +190,10 @@ module RHDL
           api.circtio_release(result) unless result.zero?
         end
 
-        def call(operation, data, error: ArgumentError)
+        def call(operation, data, error: ArgumentError, check: nil)
           operation = buffer(operation)
           data = buffer(data)
-          with_context do |api, context|
+          with_context(check: check) do |api, context|
             read(api, api.circtio_request(context, operation, operation.bytesize, data, data.bytesize), error)
           end
         end
@@ -197,11 +205,9 @@ module RHDL
         FORMATS = { mlir: 1, firrtl: 2, builder: 3 }.freeze
 
         def compile(format, data, top: nil, allow_latches: false)
-          Verifier.require_tool!('circt-opt')
-          Verifier.require_tool!('firtool') unless format == :mlir
           data = buffer(data)
           name = buffer(top.to_s)
-          with_context do |api, ctx|
+          with_context(check: format) do |api, ctx|
             handle = api.circtio_compile(ctx, FORMATS.fetch(format), data, data.bytesize,
                                          name, name.bytesize, allow_latches ? 1 : 0)
             unless api.circtio_result_status(handle).zero?
