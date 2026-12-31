@@ -94,12 +94,12 @@ entries.each do |entry, constant|
   system(env, RbConfig.ruby, '-e', code, entry, constant, exception: true)
 end
 
-# Bypass RubyGems entirely. Only Ruby's standard library and the two selected
-# lib directories are visible. No compiler, native backend or board is loaded.
+# Run the same truth table in a normal installed session and a minimal
+# interpreter with only the two selected lib directories on the load path.
 paths = %w[circt-core circt-dsl].map do |name|
   File.join(Gem::Specification.find_by_name(name, '= 0.1.0.pre.1').full_gem_path, 'lib')
 end
-minimal = <<~'RUBY'
+reference = <<~'RUBY'
   require 'circt/dsl'
   class AndGate < CIRCT::Component
     include CIRCT::DSL::Behavior
@@ -115,11 +115,14 @@ minimal = <<~'RUBY'
     gate.propagate
     abort 'wrong reference result' unless gate.get_output(:y) == (a & b)
   end
-  abort 'unexpected dependencies' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
-  abort 'reference loaded a compiler or Fiddle' if defined?(CIRCT::NativeCore) || defined?(Fiddle)
+  abort 'reference loaded Fiddle or a backend' if defined?(Fiddle) || defined?(CIRCT::Session)
+  if RHDL.minimal_runtime?
+    abort 'minimal reference loaded compiler or gems' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::NativeCore)
+  end
 RUBY
+system(env, RbConfig.ruby, '-e', reference, exception: true)
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
-       paths.join(File::PATH_SEPARATOR), '-e', minimal, exception: true)
+       paths.join(File::PATH_SEPARATOR), '-e', reference, exception: true)
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
        paths.join(File::PATH_SEPARATOR), File.join(__dir__, 'vector_ports.rb'), exception: true)
 puts "Loaded #{entries.length} SDK gems independently and ran the tool-free interpreter."

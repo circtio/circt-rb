@@ -11,6 +11,7 @@ require_relative 'consumer'
 
 sdk = File.expand_path('..', __dir__)
 root = Bundler.root.to_s
+system(PackageConsumer::CLEAN_ENV, RbConfig.ruby, File.join(__dir__, 'reference_shell.rb'), exception: true) if root == sdk
 tests = root == sdk ? %w[entrypoints.rb cli_installed.rb] : %w[installed.rb]
 projects = [sdk, root].uniq
 packages, external = Bundler.load.specs.partition { |spec| spec.name.match?(/\Acirct(?:-|$)/) }

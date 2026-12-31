@@ -1,0 +1,67 @@
+# frozen_string_literal: true
+
+# A standalone checkout can run the reference interpreter without the
+# sibling native project or even the Ruby compiler and loader entry points.
+require 'fileutils'
+require 'open3'
+require 'rbconfig'
+require 'tmpdir'
+
+program = <<~'RUBY'
+  require 'circt/dsl'
+  class Inverter < CIRCT::Component
+    input :a
+    output :y
+    behavior { y <= ~a }
+  end
+  dut = Inverter.new('inv')
+  result = [0, 1].map { |bit| dut.set_input(:a, bit); dut.propagate; dut.get_output(:y) }
+  abort 'reference loaded Fiddle' if defined?(Fiddle)
+  abort 'reference loaded a compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen::CIRCT::NativeCore)
+  puts "CIRCT reference #{result.inspect}"
+RUBY
+
+Dir.mktmpdir('circt-reference') do |dir|
+  paths = %w[circt-core circt-dsl].map do |name|
+    lib = File.expand_path("../gems/#{name}/lib", __dir__)
+    dest = File.join(dir, name, 'lib')
+    Dir.glob('**/*.rb', base: lib).each do |file|
+      next if %w[circt/core.rb circt/verifier.rb rhdl/codegen.rb].include?(file)
+      next if file.start_with?('rhdl/codegen/') && file != 'rhdl/codegen/circt/ir.rb'
+
+      target = File.join(dest, file)
+      FileUtils.mkdir_p(File.dirname(target))
+      FileUtils.cp(File.join(lib, file), target)
+    end
+    dest
+  end
+  env = { 'RHDL_MINIMAL_RUNTIME' => '1', 'PATH' => '', 'HOME' => dir, 'TERM' => 'dumb' }
+  options = { chdir: dir, unsetenv_others: true }
+  ruby = RbConfig.ruby
+  includes = ['-I', paths.join(File::PATH_SEPARATOR)]
+  expected = 'CIRCT reference [1, 0]'
+  script = "abort 'unexpected RubyGems activation' if defined?(Gem)\n" + program
+  out, err, status = Open3.capture3(env, ruby, '--disable-gems', *includes, '-e', script, **options)
+  abort "Reference Ruby failed\n#{out}#{err}" unless status.success? && out.strip == expected
+  puts 'Verified standalone Ruby without RubyGems or compiler sources.'
+
+  # IRB itself uses RubyGems. Do not add it as a dependency on minimal Ruby
+  # installations. Fail on startup errors in an installed IRB.
+  shell = <<~'RUBY'
+    begin
+      require 'irb'
+    rescue LoadError => e
+      raise unless e.path == 'irb'
+
+      exit 77
+    end
+    IRB.start
+  RUBY
+  out, err, status = Open3.capture3(env, ruby, *includes, '-e', shell, stdin_data: program, **options)
+  if status.exitstatus == 77
+    puts 'IRB unavailable in this Ruby installation.'
+  else
+    abort "Reference IRB failed\n#{out}#{err}" unless status.success? && out.lines.any? { |line| line.strip == expected }
+    puts 'Verified interactive IRB without Fiddle or compiler sources.'
+  end
+end
