@@ -5,11 +5,12 @@ module CIRCT
     # One frame per hardware instance, even when instances share a generated
     # definition. A sample reads only the old state of the whole hierarchy.
     class Frame
-      attr_reader :definition, :inputs
+      attr_reader :definition, :inputs, :path
 
       def initialize(definition, parent = nil, instance = nil)
         @definition, @parent, @instance = definition, parent, instance
         @inputs, @state, @levels = {}, {}, {}
+        @path = parent ? "#{parent.path}#{parent.definition.items[instance][:name]}." : ''
         @children = definition.children.to_h { |id, child| [id, Frame.new(child, self, id)] }
         @registers = definition.items.each_index.select { |i| item(i)[:op] == :reg }
         @writes = definition.items.select { |e| e[:op] == :write }
@@ -46,7 +47,7 @@ module CIRCT
           index = read(expr[:by])
           return if index.nil? || index >= type(expr[:arg]).length
           read(expr[:arg], [index, *path])
-        when :node then read(expr[:arg], path)
+        when :node, :probe, :read_probe, :contract then read(expr[:arg], path)
         when :prim then primitive(expr)
         when :input, :output
           port = @definition.values[id]
@@ -181,8 +182,8 @@ module CIRCT
         writes
       end
 
-      def sample(commit, changes)
-        @children.each_value { |child| child.sample(commit, changes) }
+      def sample(commit, changes, events)
+        @children.each_value { |child| child.sample(commit, changes, events) }
         next_state = {}
         clocks = {}
         @registers.each do |id|
@@ -197,6 +198,13 @@ module CIRCT
             key = [id, *path]
             next_state[key] = leaf.cast(active ? read(reg[:init], path) : driver(id, path, @state[key]))
           end
+        end
+        definition.checks.each do |event|
+          clk = event[:clock]
+          level = clocks[clk] ||= read(clk)
+          next unless commit && level == 1 && @levels.fetch(clk, 0).zero? && read(event[:enable]) == 1
+          ids = [event[:predicate], *event[:args]].compact
+          events << [event.merge(name: "#{path}#{event[:name]}"), ids.map { |i| read(i) }]
         end
         writes = sample_ports(commit, clocks, next_state) unless @writes.empty? && @reads.empty?
         changes << lambda do
@@ -261,17 +269,22 @@ module CIRCT
       end
       alias get_output peek
 
-      def expect(name, expected)
+      def expect(name, expected, message = nil)
         actual = peek(name)
         type = pin(name).then { |p, path| p.type[*path] }
         expected = type.code(expected) unless type.aggregate?
         return self if actual == expected
-        raise Error, "#{backend} #{definition.name} cycle=#{cycle} #{name} expected=#{expected} actual=#{actual}"
+        loc = caller_locations(1, 1).first
+        raise Failure, "#{context} #{name} expected=#{expected} actual=#{actual} #{message} at #{loc.path}:#{loc.lineno}"
       end
 
       def step(*clocks, cycles: 1)
         clocks = [:clock] if clocks.empty?
         raise Error, 'Expected a positive cycle count' unless cycles.is_a?(Integer) && cycles.positive?
+        clocks.each do |c|
+          port, path = pin(c)
+          raise Error, "Expected an input clock at #{c}" unless Typed.input_leaf?(port, path) && port.type[*path].kind == :clock
+        end
         cycles.times do
           clocks.each { |c| poke(c, 0) }
           evaluate

@@ -10,10 +10,11 @@ module CIRCT
 
     class Type
       MAX_WIDTH = (1 << 24) - 1
-      attr_reader :kind, :length, :element, :fields, :codes
+      attr_reader :kind, :length, :element, :fields, :codes, :layer
 
-      def initialize(kind, width: nil, length: nil, element: nil, fields: nil, flip: false, codes: nil)
+      def initialize(kind, width: nil, length: nil, element: nil, fields: nil, flip: false, codes: nil, layer: nil, const: false)
         @kind, @bits, @length, @element, @flip = kind, width, length, element, flip
+        @layer, @const = layer, const
         @fields = fields&.transform_keys(&:to_sym)&.freeze
         @codes = codes&.freeze
         if @bits.is_a?(Integer) && !@bits.between?(kind == :uint ? 0 : 1, MAX_WIDTH)
@@ -29,20 +30,23 @@ module CIRCT
       end
 
       def width
+        return element.width if probe?
         return @length * @element.width if @kind == :vec && @length.is_a?(Integer) && @element.width
         return fields.values.sum(&:width) if fields && fields.values.all?(&:width)
 
         @bits if @bits.is_a?(Integer)
       end
 
+      def probe? = %i[probe rw_probe].include?(kind)
+      def const? = @const
       def signed? = kind == :sint
       def flipped? = @flip
       def aggregate? = !@fields.nil? || @kind == :vec
       def integer? = %i[uint sint bool enum].include?(kind)
       def reset? = %i[reset async_reset bool].include?(kind)
 
-      def with(width: @bits, flip: @flip, length: @length, element: @element, fields: @fields)
-        Type.new(kind, width: width, flip: flip, length: length, element: element, fields: fields, codes: codes)
+      def with(width: @bits, flip: @flip, length: @length, element: @element, fields: @fields, const: @const)
+        Type.new(kind, width: width, flip: flip, length: length, element: element, fields: fields, codes: codes, layer: layer, const: const)
       end
 
       def flipped = with(flip: !flipped?)
@@ -96,6 +100,8 @@ module CIRCT
       end
 
       def wire_type
+        return {kind: :const, element: with(const: false).wire_type} if const?
+        return {kind: :probe, element: element.wire_type, writable: kind == :rw_probe, layer: layer}.compact if probe?
         case kind
         when :bundle, :mixed_vec
           { kind: :bundle, fields: fields.map { |k, t| { name: k, flip: t.flipped?, type: t.wire_type } } }
@@ -106,7 +112,10 @@ module CIRCT
       end
 
       def code(value)
-        return value if value.is_a?(Integer)
+        if value.is_a?(Integer)
+          raise Error, "Invalid enum encoding #{value}" if codes && !codes.value?(value)
+          return value
+        end
         return value ? 1 : 0 if kind == :bool && (value.equal?(true) || value.equal?(false))
         return codes.fetch(value) { raise Error, "Invalid enum value #{value.inspect}" } if codes
 
@@ -161,10 +170,22 @@ module CIRCT
       def clock_type = Type.new(:clock, width: 1)
       def reset_type = Type.new(:reset, width: 1)
       def async_reset = Type.new(:async_reset, width: 1)
+      def const(type) = type.with(const: true)
+      def probe_type(type, writable: false, layer: nil)
+        Type.new(writable ? :rw_probe : :probe, element: type.passive, layer: layer)
+      end
       def analog(width = 1) = Type.new(:analog, width: width)
       def flipped(type) = type.flipped
       def bundle(**fields) = Type.new(:bundle, fields: fields)
-      def vec(length, element) = Type.new(:vec, length: length, element: element)
+      def vec(length, element)
+        # A vector's elements always share a single orientation.
+        Type.new(:vec, length: length, element: element.with(flip: false), flip: element.flipped?)
+      end
+      def valid_io(element) = bundle(valid: bool, bits: element)
+      def decoupled(element) = bundle(ready: flipped(bool), valid: bool, bits: element)
+      def irrevocable(element) = decoupled(element)
+      def enq_io(element) = decoupled(element)
+      def deq_io(element) = flipped(decoupled(element))
       def mixed_vec(*types)
         Type.new(:mixed_vec, fields: types.flatten.each_with_index.to_h { |t, i| [:"_#{i}", t] })
       end

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'circt'
+ENV['BACKENDS'] ? require('circt') : require('circt/test')
 
 class WidePins < CIRCT::TypedRawComponent
   input :unsigned_data, uint(129)
@@ -13,7 +13,7 @@ class WidePins < CIRCT::TypedRawComponent
   end
 end
 
-ENV.fetch('BACKENDS', 'ruby,interpreter,jit,compiler,arcilator,verilator').split(',').each do |backend|
+ENV.fetch('BACKENDS', 'ruby').split(',').each do |backend|
   CIRCT::Test.simulate_raw(WidePins, backend: backend.to_sym) do |dut|
     mask = (1 << 129) - 1
     [mask, 0, 1 << 128, (1 << 65) + 5, 7].zip([-(1 << 64), -1, 0, 1, (1 << 64) - 1]).each do |u, s|

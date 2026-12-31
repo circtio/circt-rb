@@ -18,6 +18,17 @@ program = <<~'RUBY'
   end
   dut = Inverter.new('inv')
   result = [0, 1].map { |bit| dut.set_input(:a, bit); dut.propagate; dut.get_output(:y) }
+  class Accumulator < CIRCT::TypedComponent
+    input :data, uint(8)
+    output :q, uint
+    behavior do
+      state = reg(:acc, uint(8), init: 0)
+      state <= state + data
+      q <= state
+    end
+  end
+  typed = Accumulator.new
+  typed.reset.poke(:data, 130).step(cycles: 2).expect(:q, 4)
   abort 'reference loaded Fiddle' if defined?(Fiddle) && !fiddle_loaded
   if ENV['RHDL_MINIMAL_RUNTIME'] == '1' && (defined?(CIRCT::Compiler) || defined?(RHDL::Codegen::CIRCT::NativeCore))
     abort 'reference loaded a compiler'

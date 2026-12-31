@@ -8,8 +8,9 @@ module CIRCT
       include PortAccess
       attr_reader :definition, :raw
 
-      def initialize(definition, raw)
+      def initialize(definition, raw, monitors)
         @definition, @raw = definition, raw
+        @monitors, @levels = monitors, {}
         @dirty = true
       end
 
@@ -40,12 +41,28 @@ module CIRCT
       def evaluate
         raw.evaluate
         @dirty = false
+        @monitors.each do |event|
+          clock = event[:pins].first.first
+          @levels[clock] = 0 if raw.peek(clock).zero?
+        end
+        @waves&.capture(self)
         self
       end
 
       def commit
+        check_deadline
         raw.commit
         @dirty = false
+        @waves&.capture(self)
+        events = []
+        @monitors.each do |event|
+          (clock, _), (enable, _), *pins = event[:pins]
+          prev = @levels.fetch(clock, 0)
+          level = @levels[clock] = raw.peek(clock)
+          next unless prev.zero? && level == 1 && raw.peek(enable) == 1
+          events << [event, pins.map { |pin, _| raw.peek(pin) }]
+        end
+        process_events(events)
         self
       end
     end
@@ -58,7 +75,10 @@ module CIRCT
           return yield @klass.new(**@params)
         end
         raise Unsupported, 'Load circt/sim for compiled simulation' unless defined?(CIRCT::Session)
-        CIRCT::Session.open(compile, backend: backend, **options) { |raw| yield Session.new(self, raw) }
+        require_simulation!(backend)
+        monitors = []
+        design = compile(monitors: monitors)
+        CIRCT::Session.open(design, backend: backend, **options) { |raw| yield Session.new(self, raw, monitors) }
       end
     end
   end

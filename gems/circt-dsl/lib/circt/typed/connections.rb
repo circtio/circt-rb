@@ -63,10 +63,11 @@ module CIRCT
         @switch[1].otherwise(&block)
       end
 
-      def connect(dst, src, mode: :bulk)
+      def connect(dst, src, mode: :bulk, strict: false, **options)
         owned(dst)
         src = coerce_value(src, dst.type)
         raise Error, "Invalid connection mode #{mode}" unless %i[bulk mono aligned flipped].include?(mode)
+        return InterfaceConnection.new(dst, src, mode, **options).apply if strict || !options.empty?
         check_types(dst.type, src.type)
         if dst.type.aggregate?
           dst.type.each_leaf do |path, _, reverse|

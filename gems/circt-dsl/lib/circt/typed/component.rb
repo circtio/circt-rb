@@ -3,9 +3,9 @@
 module CIRCT
   module Typed
     class Definition
-      def compile
+      def compile(monitors: nil)
         raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime' unless defined?(CIRCT::NativeCore)
-        generated = CIRCT::NativeCore.request('build', native_graph)
+        generated = CIRCT::NativeCore.request('build', native_graph(monitors: monitors))
         CIRCT::Design.from_typed_firrtl(generated.fetch('firrtl'), top: name, files: generated.fetch('files'))
       end
     end
@@ -52,31 +52,41 @@ module CIRCT
         blocks << block
       end
 
-      def elaborate(top_name: nil, **parameters)
-        Typed::Definition.new(self, parameters, top_name: top_name)
+      def elaborate(top_name: nil, choices: {}, layers: nil, **parameters)
+        Typed::Definition.new(self, parameters, top_name: top_name, choices: choices, layers: layers)
       end
 
-      def to_circt_design(top_name: nil, parameters: {}, fresh: false)
+      def to_circt_design(top_name: nil, parameters: {}, fresh: false, choices: {}, layers: nil)
         # Always run generators, including mutable Ruby closures, before
         # letting the native core look up a verified compilation.
-        elaborate(top_name: top_name, **parameters).compile
+        elaborate(top_name: top_name, choices: choices, layers: layers, **parameters).compile
       end
 
-      def to_firrtl(**options) = to_circt_design(**options).firrtl
+      def export(target, top_name: nil, parameters: {}, choices: {}, layers: nil)
+        elaborate(top_name: top_name, choices: choices, layers: layers, **parameters).export(target).fetch('text')
+      end
+
+      def prove(bound:, top_name: nil, parameters: {}, choices: {}, layers: nil)
+        dut = elaborate(top_name: top_name, choices: choices, layers: layers, **parameters)
+        Typed::Proof.new(dut.export(:bmc, bound: bound))
+      end
+
+      def to_firrtl(**options) = export(:firrtl, **options)
       def to_mlir_hierarchy(**options) = to_circt_design(**options).mlir
 
-      def to_verilog(top_name: nil, parameters: {}, extra_args: [])
-        design = to_circt_design(top_name: top_name, parameters: parameters)
-        RHDL::Codegen.verilog_from_mlir(design.mlir, extra_args: extra_args)
+      def to_verilog(extra_args: [], **options)
+        return export(:system_verilog, **options) if extra_args.empty?
+        RHDL::Codegen.verilog_from_mlir(to_firrtl(**options), input_format: :fir, extra_args: extra_args)
       end
       alias to_verilog_hierarchy to_verilog
     end
 
     attr_reader :definition, :cycle, :name
 
-    def initialize(name = nil, **parameters)
+    def initialize(name = nil, choices: {}, layers: nil, **parameters)
       @name = name || self.class.module_name
-      @definition = self.class.elaborate(**parameters)
+      @definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
+      @definition.require_simulation!(:ruby)
       @frame = Typed::Frame.new(@definition)
       @cycle = 0
     end
@@ -97,20 +107,18 @@ module CIRCT
     def read_leaf(port, path) = @frame.read(port.id, path)
 
     def evaluate = sample(false)
-
-    def commit
-      sample(true)
-      @cycle += 1
-      self
-    end
-
+    def commit = sample(true)
     def propagate = sample(true)
 
     def sample(commit)
-      changes = []
-      @frame.sample(commit, changes)
+      check_deadline if commit
+      changes, events = [], []
+      @frame.sample(commit, changes, events)
       changes.each(&:call)
       @frame.clear
+      @cycle += 1 if commit
+      @waves&.capture(self)
+      process_events(events)
       self
     end
   end

@@ -19,6 +19,10 @@ module CirctGem
       spec.metadata['allowed_push_host'] = 'https://rubygems.org'
       spec.require_paths = ['lib']
       spec.files = %w[LICENSE README.md] + Dir.glob('lib/**/*.rb', base: dir)
+      if spec.name == 'circt-components'
+        spec.licenses = %w[MIT Apache-2.0]
+        spec.files << 'LICENSE-APACHE-2.0'
+      end
       spec.files.concat(Dir.glob('lib/**/*.py', base: dir)) if spec.name == 'circt-import'
       spec.files.concat(native_files(dir, native)) if native
       if File.directory?(File.join(dir, 'exe'))

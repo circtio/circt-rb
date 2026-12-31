@@ -7,13 +7,15 @@ module CIRCT
     # resulting graph independently.
     class Definition
       include Types
-      attr_reader :name, :params, :items, :values, :types, :ports, :body, :drivers, :children, :klass, :loc
+      attr_reader :checks, :name, :params, :items, :values, :types, :ports, :body, :drivers, :children, :klass, :loc
 
-      def initialize(klass, given, top_name: nil, ancestors: [])
+      def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil)
         @klass = klass
         @name = (top_name || klass.module_name).to_s
         @items, @types, @values, @body, @branches = [], [], [], [], []
         @names, @ports, @children, @drivers = {}, {}, {}, {}
+        @checks = []
+        setup_services(choices, layers)
         @current = @body
         @unsized = {}
         @ancestors = ancestors
@@ -38,6 +40,13 @@ module CIRCT
         end
         klass.blocks.each { |block| instance_exec(&block) }
         infer_widths
+        validate_connections
+        validate_selections if ancestors.empty?
+      rescue Error => e
+        # Preserve the user frame even for failures deep in a type helper.
+        frame = e.backtrace_locations&.find { |f| !f.path.start_with?(__dir__) }
+        raise if !frame || e.message.include?("#{frame.path}:")
+        raise e.class, "#{e.message} at #{frame.path}:#{frame.lineno}", e.backtrace
       end
 
       def param(key) = @params.fetch(key.to_sym)
@@ -65,7 +74,7 @@ module CIRCT
       def add(type, direction: :source, root: nil, path: [], loc: origin, **item)
         id = @items.size
         value = Value.new(self, id, direction: direction, root: root, path: path)
-        if item[:name] && !%i[field prim].include?(item[:op])
+        if item[:name] && !%i[field prim intrinsic].include?(item[:op])
           key = item[:name].to_sym
           raise Error, "Invalid name #{key}" unless key.to_s.match?(/\A[a-zA-Z_]\w*\z/)
           raise Error, "Duplicate name #{key}" if @names.key?(key)
@@ -88,7 +97,13 @@ module CIRCT
       def declare(op, name, type, loc: origin, **opts)
         raise Error, "Expected hardware type for #{name}" unless type.is_a?(Type)
         type = type.resolve(self)
-        op = type.flipped? ? :input : :output if op == :io
+        if op == :io
+          op = type.flipped? ? :input : :output
+        elsif %i[input output].include?(op)
+          # An explicit direction coerces every nested leaf. Use io to
+          # preserve relative directions on ready/valid interfaces.
+          type = type.passive
+        end
         type = type.with(flip: false)
         return reg(name, type, **opts, loc: loc) if op == :reg
         raise Error, "Unexpected #{op} options #{opts.keys}" unless opts.empty?
@@ -97,6 +112,10 @@ module CIRCT
         @ports[name.to_sym] = value if %i[input output].include?(op)
         value
       end
+
+      def input(name, type) = declare(:input, name, type)
+      def output(name, type) = declare(:output, name, type)
+      def io(name, type) = declare(:io, name, type)
 
       def wire(name, type, default: nil)
         value = declare(:wire, name, type)
@@ -135,7 +154,7 @@ module CIRCT
 
       def instance(name, generator, **params)
         raise Error, 'Expected a typed component class' unless generator.is_a?(Class) && generator <= TypedRawComponent
-        child = Definition.new(generator, params, ancestors: @ancestors)
+        child = child_definition(generator, params)
         # A child's inputs are sinks when viewed through its instance.
         fields = child.ports.transform_values { |v| v.direction == :source ? v.type.flipped : v.type }
         inst = add(bundle(**fields), name: name.to_sym, op: :instance, module: child.name)
@@ -157,6 +176,9 @@ module CIRCT
       end
 
       def lit(value, type: nil, width: nil, signed: nil)
+        unless type || value.is_a?(Integer) || value.equal?(true) || value.equal?(false)
+          raise Error, "Expected a two-state integer or boolean, got #{value.inspect} at #{origin.join(':')}"
+        end
         type ||= if value.equal?(true) || value.equal?(false)
                    bool
                  elsif signed || (signed.nil? && value.negative?)
@@ -222,23 +244,53 @@ module CIRCT
         add(selected.with(flip: false), root: value.root, path: value.path + [key], direction: direction, arg: value.id, **expr)
       end
 
-      def native_graph
-        modules = []
+      def native_graph(monitors: nil)
+        modules, layers = [], {}
         insert = lambda do |mod|
           items = mod.items.dup
-          mod.children.each { |id, child| items[id] = items[id].merge(module: insert.call(child)) }
-          data = { items: items, body: mod.body, loc: mod.loc }
+          descendants = {}
+          mod.children.each do |id, child|
+            child_name, monitors_for_child = insert.call(child)
+            items[id] = items[id].merge(module: child_name)
+            descendants[id] = monitors_for_child
+          end
+          unless monitors
+            mod.variants.each do |id, (option, alternatives)|
+              mapping = alternatives.transform_values { |variant| insert.call(variant).first }
+              items[id] = items[id].merge(op: :choice, option: option, choices: mapping)
+            end
+          end
+          mod.layers.each do |path, style|
+            raise Error, "Conflicting layer declarations for #{path}" if layers.key?(path) && layers[path] != style
+            layers[path] = style
+          end
+          body = mod.body.dup
+          observed = []
+          if monitors
+            observed = mod.observe_checks(items, body, descendants)
+          else
+            body.concat(mod.check_statements)
+          end
+          data = mod.module_options.merge(items: items, body: body, loc: mod.loc)
           name = mod.name
           if !mod.equal?(self)
-            match = modules.find { |m| m[:name] == name && m[:items] == items && m[:body] == mod.body }
-            next name if match
-            name = "#{name}_#{modules.size}" if name == self.name || modules.any? { |m| m[:name] == name }
+            match = modules.find { |m| m[:generator] == name && data.all? { |k, v| m[k] == v } }
+            next [match[:name], observed] if match
+            suffix = 0
+            while name == self.name || modules.any? { |m| m[:name] == name }
+              suffix += 1
+              name = "#{mod.name}_#{suffix}"
+            end
           end
-          modules << data.merge(name: name)
-          name
+          modules << data.merge(name: name, generator: mod.name)
+          [name, observed]
         end
-        insert.call(self)
-        { format: 'circt.construction.v2', top: name, modules: modules }
+        _, observations = insert.call(self)
+        modules.each { |m| m.delete(:generator) }
+        monitors&.concat(observations)
+        graph = { format: 'circt.construction.v2', top: name, modules: modules }
+        graph[:layers] = layers.map { |path, style| {name: path, style: style} } unless layers.empty?
+        graph
       end
     end
   end

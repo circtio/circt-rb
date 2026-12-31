@@ -19,9 +19,31 @@ module CIRCT
       def inspect = "#{owner.name}.#{owner.items[root][:name] || root}#{path.map { |k| "[#{k}]" }.join} (#{type.inspect})"
 
       def <=(rhs) = owner.connect(self, rhs)
-      def connect(rhs, mode: :bulk) = owner.connect(self, rhs, mode: mode)
+      def connect(rhs, mode: :bulk, **options) = owner.connect(self, rhs, mode: mode, strict: true, **options)
       def invalidate = owner.invalidate(self)
-      def fire = self[:ready] & self[:valid]
+      def fire = type.fields&.key?(:ready) ? self[:ready] & self[:valid] : self[:valid]
+
+      def enqueue(data)
+        owner.connect(self[:bits], data)
+        owner.connect(self[:valid], true)
+        self
+      end
+
+      def no_enqueue
+        owner.connect(self[:valid], false)
+        owner.invalidate(self[:bits])
+        self
+      end
+
+      def dequeue
+        owner.connect(self[:ready], true)
+        self[:bits]
+      end
+
+      def no_dequeue
+        owner.connect(self[:ready], false)
+        self
+      end
       def as_uint = owner.pack(self)
       def as_bool
         raise Error, 'as_bool requires one bit' unless width == 1
@@ -38,9 +60,10 @@ module CIRCT
       def reduce_or = prim(:orr, bool)
       def reduce_xor = prim(:xorr, bool)
       def ~ = reinterpret(prim(:not, uint(width)))
-      def ! = as_bool.prim(:not, bool)
-      def -@ = prim(:neg, sint(width + 1))
-      def abs = signed? ? owner.mux(self < 0, (-self).resize(width), self).as_uint : self
+      def ! = width == 1 ? as_bool.prim(:not, bool) : (self == 0)
+      def -@ = owner.lit(0, signed: signed?) - self
+      def neg_full = prim(:neg, sint(width + 1))
+      def abs = signed? ? owner.mux(self < 0, -self, self) : self
 
       def prim(name, result, *others, params: [], signed: false)
         owner.prim(name, result, self, *others, params: params, signed: signed)
@@ -68,6 +91,13 @@ module CIRCT
           if type.aggregate? && %i[eq neq].include?(op)
             eq = owner.aggregate_eq(self, rhs)
             return op == :eq ? eq : !eq
+          end
+          if op == :mul && rhs.is_a?(Value) && signed? != rhs.signed?
+            # Preserve the unsigned operand's high bit, then discard the
+            # redundant high sign bit from the full signed product.
+            raise Error, 'Cast enum values before multiplication' unless
+              [self, rhs].all? { |x| %i[uint sint bool].include?(x.type.kind) }
+            return (to_signed * rhs.to_signed).tail(1).as_sint
           end
           rhs = operand(rhs)
           if %i[eq neq lt leq gt geq].include?(op)

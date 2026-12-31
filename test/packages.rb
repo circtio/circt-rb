@@ -13,6 +13,9 @@ sdk = File.expand_path('..', __dir__)
 root = Bundler.root.to_s
 system(PackageConsumer::CLEAN_ENV, RbConfig.ruby, File.join(__dir__, 'reference_shell.rb'), exception: true) if root == sdk
 tests = root == sdk ? %w[entrypoints.rb cli_installed.rb] : %w[installed.rb]
+if root == sdk
+  tests.concat(%w[arithmetic inference aggregates wide diagnostics memory ip decode interfaces verification].map { |name| "typed/#{name}.rb" })
+end
 projects = [sdk, root].uniq
 packages, external = Bundler.load.specs.partition { |spec| spec.name.match?(/\Acirct(?:-|$)/) }
 expected = projects.flat_map { |project| Dir[File.join(project, 'gems/*/*.gemspec')] }
@@ -46,7 +49,8 @@ PackageConsumer.with_home(external.reject { |spec| spec.name == 'bundler' }) do 
 
   Dir.mktmpdir('circt-consumer') do |dir|
     tests.each do |test|
-      system(env, RbConfig.ruby, File.join(root, 'test', test), chdir: dir, exception: true)
+      runtime = test.start_with?('typed/') ? env.merge('RHDL_MINIMAL_RUNTIME' => '1', 'BACKENDS' => nil, 'PATH' => '') : env
+      system(runtime, RbConfig.ruby, File.join(root, 'test', test), chdir: dir, exception: true)
     end
   end
 end
