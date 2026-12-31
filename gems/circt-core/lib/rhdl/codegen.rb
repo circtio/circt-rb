@@ -138,7 +138,7 @@ module RHDL
         elsif component.respond_to?(:to_ir)
           component.to_ir(top_name: top_name)
         elsif component.respond_to?(:to_circt_nodes)
-          CIRCT::MLIR.generate(component.to_circt_nodes(top_name: top_name))
+          CIRCT::Design.from_nodes(component.to_circt_nodes(top_name: top_name), top: top_name).mlir
         else
           raise ArgumentError, "Component #{component.inspect} does not support CIRCT MLIR generation"
         end

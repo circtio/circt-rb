@@ -20,6 +20,26 @@ module RHDL
           Hierarchy.new(top_name, roots, sources, latches).compile(modules)
         end
 
+        # Generators have already run in child-first order. Pass references
+        # by definition index, preserving Ruby object identity without
+        # serializing Ruby classes or recursive child structures.
+        def self.specialize(definitions, top)
+          return if definitions.size == 1
+
+          indices = {}.compare_by_identity
+          modules = definitions.each_with_index.map do |definition, index|
+            indices[definition] = index
+            {
+              name: definition.name, generator: definition.component.name,
+              parameters: definition.parameters, memory_data: definition.memory_data,
+              children: definition.children.transform_values { |child| indices.fetch(child) }
+            }
+          end
+          result = NativeCore.request('specialize', { top: indices.fetch(top), modules: modules })
+          names = result.fetch('names')
+          definitions.each_with_index { |definition, index| definition.name = names.fetch(index) }
+        end
+
         # Raising uses the operation IDs to recover the original Ruby nodes
         # while formatting the generated source. Keep references in-process.
         def self.for_raising(mod)

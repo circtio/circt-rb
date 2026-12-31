@@ -9,13 +9,7 @@ module RHDL
         module_function
 
         def to_flat_module(nodes_or_package, top:, prefix: '')
-          modules = nodes_or_package.is_a?(IR::Package) ? nodes_or_package.modules : Array(nodes_or_package)
-          name = top.to_s
-          unless modules.any? { |mod| mod.name.to_s == name }
-            raise KeyError, "Top module '#{name}' not found in CIRCT package"
-          end
-
-          Design.from_mlir(MLIR.generate(modules), top: name).flat(prefix: prefix)
+          Design.from_nodes(nodes_or_package, top: top).flat(prefix: prefix)
         end
       end
     end
