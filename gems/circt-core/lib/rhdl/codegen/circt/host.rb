@@ -10,14 +10,14 @@ module RHDL
       # simulator can never resolve symbols from the compiler, or vice versa.
       module Host
         RUBY_DIR = __dir__.freeze
-        # Requiring the DSL in a plain Ruby source checkout is valid even
-        # before its sibling compiler is cloned. Packaging and actual builds
-        # always enumerate and verify every required source.
-        SOURCES = if File.directory?(NativeCore::PREBUILT) || File.directory?(NativeCore::ROOT)
-                    NativeCore.sources.freeze
-                  else
-                    [].freeze
-                  end
+        # The web build stamp can only use a complete compiler checkout.
+        # Leave the reference shell and saved models available without one.
+        # Source builds and gem packaging validate the inputs independently.
+        SOURCES = begin
+          NativeCore.sources.freeze
+        rescue CirctNativeSources::IncompleteCheckout
+          [].freeze
+        end
         DIALECTS = %w[HW Comb Arc Seq SV LLHD Moore FIRRTL CHIRRTL Synth Debug Verif].freeze
         MLIR_DIALECTS = %w[Arith ControlFlow Func SCF].freeze
         PASS_LIBRARIES = %w[CIRCTCAPIConversion MLIRCAPIConversion MLIRCAPITransforms CIRCTCAPIFirtool].freeze

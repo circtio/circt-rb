@@ -3,6 +3,8 @@
 # The gemspec and source installer use exactly the same locked workspace.
 # Walk only crate inputs. Exclude target trees, tests, caches and developer files.
 module CirctNativeSources
+  class IncompleteCheckout < ArgumentError; end
+
   CRATES = %w[backends builder capi core import mlir raise sys worker].freeze
   ROOT = 'lib/rhdl/codegen/circt/native'
   module_function
@@ -20,7 +22,7 @@ module CirctNativeSources
     inputs.uniq.sort.map do |file|
       source = File.join(root, file)
       unless File.file?(source) && !File.symlink?(source)
-        raise ArgumentError, "Missing #{file}. Check out circt-host beside circt-rb with Git symlinks enabled."
+        raise IncompleteCheckout, "Missing #{file}. Check out circt-host beside circt-rb with Git symlinks enabled."
       end
       file
     end

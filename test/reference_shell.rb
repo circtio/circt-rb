@@ -47,6 +47,28 @@ Dir.mktmpdir('circt-reference') do |dir|
   abort "Standalone SDK failed\n#{out}#{err}" unless status.success? && out.strip == expected
   puts 'Verified Ruby DSL before cloning the shared compiler.'
 
+  # An uninitialized submodule is a directory even before it contains files.
+  # The DSL can still run, but the source installer must reject the checkout.
+  native = File.join(paths.first, 'rhdl/codegen/circt/native')
+  FileUtils.mkdir_p(native)
+  partial = program + <<~'RUBY'
+    abort 'Advertised incomplete compiler inputs' unless CIRCT::Host::SOURCES.empty?
+    begin
+      CIRCT::NativeCore.sources
+      abort 'Accepted an incomplete source build'
+    rescue ArgumentError => e
+      raise unless e.message.include?('Check out circt-host')
+    end
+  RUBY
+  %w[empty partial].each do |state|
+    if state == 'partial'
+      %w[Cargo.lock Cargo.toml].each { |name| FileUtils.touch(File.join(native, name)) }
+    end
+    out, err, status = Open3.capture3(env.merge('RHDL_MINIMAL_RUNTIME' => nil), ruby, *includes, '-e', partial, **options)
+    abort "DSL with #{state} compiler checkout failed\n#{out}#{err}" unless status.success? && out.strip == expected
+  end
+  puts 'Verified Ruby DSL with an empty or partial compiler checkout.'
+
   # Minimal mode also works with the compiler implementation removed.
   %w[circt/core.rb circt/verifier.rb rhdl/codegen.rb].each { |file| FileUtils.rm_f(File.join(paths.first, file)) }
   Dir.glob('rhdl/codegen/**/*.rb', base: paths.first).each do |file|
