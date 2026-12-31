@@ -32,7 +32,10 @@ entries = {
   'circt' => 'CIRCT::Verifier'
 }
 
-env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'RUBYLIB' => nil, 'PATH' => '' }
+# Even a prebuilt package or a populated user cache cannot supply a
+# compiler to these shell probes. Calling the bridge must fail immediately.
+env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'RUBYLIB' => nil, 'PATH' => '',
+        'CIRCT_HOST_BIN' => File.expand_path('nonexistent-compiler') }
 entries.each do |entry, constant|
   code = <<~'RUBY'
     require 'rubygems'
@@ -64,6 +67,10 @@ entries.each do |entry, constant|
       require 'rhdl/codegen/source/component_tree'
       abort 'Core pulled in the Ruby interpreter' if defined?(RHDL::Sim::Component)
       abort 'Missing host sources' unless CIRCT::Host::SOURCES.all? { |file| File.file?(file) && !File.symlink?(file) }
+    elsif entry == 'circt/dsl'
+      # Loading the normal DSL in an interactive Ruby process must keep
+      # Fiddle lazy until the caller actually requests compilation.
+      abort 'DSL loaded the foreign-function interface' if defined?(Fiddle)
     elsif entry == 'circt/sim'
       require 'fiddle'
       version = Gem.loaded_specs.fetch('fiddle').version.to_s
@@ -109,6 +116,7 @@ minimal = <<~'RUBY'
     abort 'wrong reference result' unless gate.get_output(:y) == (a & b)
   end
   abort 'unexpected dependencies' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
+  abort 'reference loaded a compiler or Fiddle' if defined?(CIRCT::NativeCore) || defined?(Fiddle)
 RUBY
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
        paths.join(File::PATH_SEPARATOR), '-e', minimal, exception: true)

@@ -203,13 +203,14 @@ module RHDL
         end
 
         class BinaryOp < Expr
-          attr_reader :op, :left, :right
+          attr_reader :op, :left, :right, :infer_operands
 
-          def initialize(op:, left:, right:, width:)
-            # A negative DSL literal requests a signed comparison. Resolve
-            # that convention once for all serializers and execution targets.
-            if (left.is_a?(Literal) && left.value.to_i.negative?) ||
-               (right.is_a?(Literal) && right.value.to_i.negative?)
+          def initialize(op:, left:, right:, width:, infer_operands: false)
+            @infer_operands = infer_operands
+            # For already-sized expressions a negative literal requests a
+            # signed comparison. Generator operands are sized in the builder.
+            if !infer_operands && ((left.is_a?(Literal) && left.value.to_i.negative?) ||
+                                   (right.is_a?(Literal) && right.value.to_i.negative?))
               op = SIGNED_PREDICATES.key(op.to_sym) || op
             end
             @op = op
@@ -221,16 +222,10 @@ module RHDL
           SIGNED_PREDICATES = RHDL::DSL::Signed::PREDICATES
           SIGNED_OPS = RHDL::DSL::Signed::OPS
 
-          # Unsigned operations use both operands at their common width. Only
-          # narrow the result, so a wide divisor or shift count stays intact.
-          # Explicit signed operators use the left operand's two's-complement width.
+          # Preserve the original operand sizes for the native builder. Ruby
+          # needs the result width during generator execution (e.g. slicing).
           def self.from_dsl(op:, left:, right:, width:)
-            bits = SIGNED_OPS.include?(op) ? left.width : [left.width, right.width].max
-            left = Resize.new(expr: left, width: bits) if left.width != bits
-            right = Resize.new(expr: right, width: bits) if right.width != bits
-            result_width = %i[/ % << >>].include?(op) ? [bits, width].max : width
-            result = new(op: op, left: left, right: right, width: result_width)
-            result_width == width ? result : Resize.new(expr: result, width: width)
+            new(op: op, left: left, right: right, width: width, infer_operands: true)
           end
 
           def inverted_bit_signal

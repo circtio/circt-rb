@@ -82,6 +82,18 @@ module RHDL
           ports
         end
 
+        # An imported scalar pin may be declared more than once. Keep its
+        # first binding in both simulation and compiled interfaces.
+        def component_port_defs(parameters)
+          seen = {}
+          resolved_port_defs(parameters).select do |pin|
+            key = [pin[:name].to_s, pin[:direction].to_s]
+            next false if seen[key]
+
+            seen[key] = true
+          end
+        end
+
         def _signal_defs
           @_signal_defs ||= []
         end
@@ -145,10 +157,33 @@ module RHDL
           end
         end
 
+        # Evaluate computed pin defaults with the same local binding for
+        # standalone Ruby components and elaboration for the native builder.
+        def evaluate_port_default(default_value, resolved_params:, resolved_width:)
+          return default_value.to_i unless default_value.is_a?(Proc)
+
+          eval_context = Object.new
+          resolved_params.each do |key, value|
+            eval_context.instance_variable_set(:"@#{key}", value)
+          end
+
+          result =
+            case default_value.arity
+            when 0
+              eval_context.instance_exec(&default_value)
+            when 1
+              eval_context.instance_exec(resolved_width, &default_value)
+            else
+              eval_context.instance_exec(resolved_width, resolved_params, &default_value)
+            end
+
+          result.to_i
+        end
+
         # Class-level input port definition
         # @param name [Symbol] Port name
         # @param width [Integer, Symbol] Bit width (default: 1)
-        # @param default [Integer, nil] Default value for unconnected ports (Verilog only)
+        # @param default [Integer, Proc, nil] Default value for unconnected child inputs
         def input(name, width: 1, default: nil)
           _port_defs << { name: name, direction: :in, width: width, default: default }
         end
@@ -235,7 +270,7 @@ module RHDL
 
       # Create ports from class-level definitions
       def setup_ports_from_class_defs
-        self.class.resolved_port_defs(parameter_values).each do |pd|
+        self.class.component_port_defs(parameter_values).each do |pd|
           w = resolve_width(pd[:width])
           case pd[:direction]
           when :in

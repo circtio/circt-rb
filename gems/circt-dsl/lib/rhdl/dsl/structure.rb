@@ -146,6 +146,7 @@ module RHDL
 
           # Create the sub-component instance
           component = component_class.new("#{@name}.#{inst_name}", **params)
+          apply_input_defaults(component, inst_def[:connections])
           @subcomponents[inst_name] = component
 
           # Make it accessible as an instance variable for convenience
@@ -162,6 +163,24 @@ module RHDL
         # Build local dependency graph for optimized propagation
         setup_local_dependency_graph
       end
+
+      # A missing child connection uses that child's specialized default.
+      # An explicitly wired zero still takes precedence. External inputs
+      # remain under the control of the caller.
+      def apply_input_defaults(component, bindings)
+        klass = component.class
+        return unless klass._port_defs.any? { |pin| !pin[:default].nil? }
+
+        parameters = component.parameter_values
+        klass.component_port_defs(parameters).each do |port|
+          next if port[:default].nil? || port[:direction] != :in || bindings.key?(port[:name])
+
+          pin = component.inputs.fetch(port[:name])
+          value = klass.evaluate_port_default(port[:default], resolved_params: parameters, resolved_width: pin.width)
+          pin.set(value)
+        end
+      end
+      private :apply_input_defaults
 
       # Wire a connection between source and destination
       # Handles fan-out where dest can be an array of destinations

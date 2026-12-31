@@ -154,20 +154,7 @@ module RHDL
           name = top_name || verilog_module_name
           resolved_params = resolve_codegen_parameters(parameters)
 
-          # Imported/generated DSL can occasionally contain duplicated port
-          # declarations with identical name/direction pairs. Keep the first
-          # declaration to produce valid CIRCT module signatures.
-          deduped_port_defs = []
-          seen_port_keys = {}
-          resolved_port_defs(resolved_params).each do |p|
-            key = [p[:name].to_s, p[:direction].to_s]
-            next if seen_port_keys[key]
-
-            seen_port_keys[key] = true
-            deduped_port_defs << p
-          end
-
-          ports = deduped_port_defs.map do |p|
+          ports = component_port_defs(resolved_params).map do |p|
             raw_width = p[:width]
             resolved_width = raw_width.is_a?(Symbol) ? (resolved_params[raw_width] || 1) : raw_width
             RHDL::Codegen::CIRCT::IR::Port.new(
@@ -418,27 +405,6 @@ module RHDL
           when Hash then value.transform_values { |item| copy_parameter_value(item) }
           else value
           end
-        end
-
-        def evaluate_port_default(default_value, resolved_params:, resolved_width:)
-          return default_value.to_i unless default_value.is_a?(Proc)
-
-          eval_context = Object.new
-          resolved_params.each do |key, value|
-            eval_context.instance_variable_set(:"@#{key}", value)
-          end
-
-          result =
-            case default_value.arity
-            when 0
-              eval_context.instance_exec(&default_value)
-            when 1
-              eval_context.instance_exec(resolved_width, &default_value)
-            else
-              eval_context.instance_exec(resolved_width, resolved_params, &default_value)
-            end
-
-          result.to_i
         end
 
         def to_ir(top_name: nil, parameters: {})
