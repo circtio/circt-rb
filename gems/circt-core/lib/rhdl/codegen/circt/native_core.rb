@@ -160,20 +160,25 @@ module RHDL
         private_class_method :check_protocol
 
         def with_context(api = library, check: nil)
-          bin = buffer(bin_dir)
-          context = api.circtio_context_create(bin, bin.bytesize)
-          raise 'Failed to allocate native compiler context' if context.zero?
+          # Fiddle can deliver a pending asynchronous exception immediately
+          # after creating a handle. Defer it until each reply has been
+          # released or passed to a Ruby owner and the context is closed.
+          Thread.handle_interrupt(Object => :never) do
+            bin = buffer(bin_dir)
+            context = api.circtio_context_create(bin, bin.bytesize)
+            raise 'Failed to allocate native compiler context' if context.zero?
 
-          # Separate installation errors from bad input using the same
-          # executable identity and version cache as the native compiler.
-          if check
-            format = buffer(check.to_s)
-            op = 'check-tools'
-            read(api, api.circtio_request(context, op, op.bytesize, format, format.bytesize), RuntimeError)
+            # Separate installation errors from bad input using the same
+            # executable identity and version cache as the native compiler.
+            if check
+              format = buffer(check.to_s)
+              op = 'check-tools'
+              read(api, api.circtio_request(context, op, op.bytesize, format, format.bytesize), RuntimeError)
+            end
+            yield api, context
+          ensure
+            api.circtio_release(context) if context && !context.zero?
           end
-          yield api, context
-        ensure
-          api.circtio_release(context) if context && !context.zero?
         end
         private_class_method :with_context
 
@@ -227,19 +232,26 @@ module RHDL
           def initialize(api, handle)
             @api = api
             @handle = handle
-            ObjectSpace.define_finalizer(self, Unit.release(api, handle))
+            # Copies share one lifetime. MRI copies an object's finalizers
+            # on dup/clone, so attaching one to the view closes a live peer.
+            @lifetime = Object.new
+            ObjectSpace.define_finalizer(@lifetime, Unit.release(api, handle))
           end
 
           def close
-            ObjectSpace.undefine_finalizer(self)
-            @api.circtio_release(@handle) == 1
+            Thread.handle_interrupt(Object => :never) do
+              ObjectSpace.undefine_finalizer(@lifetime)
+              @api.circtio_release(@handle) == 1
+            end
           end
 
           def call(operation, data = '', error: ArgumentError)
             operation = NativeCore.buffer(operation)
             data = NativeCore.buffer(data)
-            id = @api.circtio_request(@handle, operation, operation.bytesize, data, data.bytesize)
-            NativeCore.read(@api, id, error)
+            Thread.handle_interrupt(Object => :never) do
+              id = @api.circtio_request(@handle, operation, operation.bytesize, data, data.bytesize)
+              NativeCore.read(@api, id, error)
+            end
           end
 
           def query(operation, **options)
