@@ -529,6 +529,52 @@ class Module(Processes):
             self.route_masked_bits(split)
         self.check_sources(masks)
 
+    def route_concats(self):
+        # A single continuous assignment can also assemble unrelated
+        # lanes. A downstream port reading a slice must not depend on
+        # every lane of the packed word (e.g. a serial scan chain).
+        slices = {}
+        for i, node in enumerate(self.nodes):
+            if node[0] != "part":
+                continue
+            _, width, source, low = node
+            parent = self.nodes[source]
+            if parent[0] == "signal" and parent[2] in self.comb:
+                value = self.comb[parent[2]]
+                if self.nodes[value][0] == "cat":
+                    slices.setdefault(parent[2], []).append((i, low, width))
+        if not slices:
+            return
+
+        # Keep named wires in the editable source unless the packed
+        # dependency can lead back to the same wire. Conservatively
+        # consider unregistered child outputs dependent on their inputs.
+        edges = {}
+        for (_, _, child), (_, _, _, links) in zip(self.children, self.instances):
+            registers = {name for seq in child.sequential for name in seq["assignments"]}
+            inputs = {wire for d, _, wire in links if d == "in"}
+            edges.update({wire: inputs for d, pin, wire in links if d == "out" and pin not in registers})
+        self.projections.clear()
+        for name, entries in slices.items():
+            if self.has_feedback(name, edges):
+                for i, low, width in entries:
+                    self.nodes[i] = self.nodes[self.project(self.comb[name], low, width)]
+
+    def has_feedback(self, name, edges):
+        seen, pending = set(), [name]
+        while pending:
+            wire = pending.pop()
+            if wire in seen:
+                continue
+            seen.add(wire)
+            if wire not in edges and wire in self.comb:
+                edges[wire] = self.signal_reads([self.comb[wire]], {}).keys()
+            inputs = edges.get(wire, ())
+            if name in inputs:
+                return True
+            pending.extend(inputs)
+        return False
+
     def route_slices(self, parts):
         # Replace a selection with the overlapping pieces. Preserve the
         # original node index so all consumers share the same edit.
@@ -563,9 +609,19 @@ class Module(Processes):
                 self.nodes[i] = self.nodes[self.project(value, offset, width)]
 
     def project(self, value, offset, width):
-        op, bits, *args = self.nodes[value]
-        if width == bits:
+        if width == self.width(value):
             return value
+        # Successive guarded assignments often share both arms of a mux.
+        # Traverse their DAG once per slice, not once per control path.
+        key = value, offset, width
+        if key not in self.projections:
+            self.projections[key] = self.project_slice(value, offset, width)
+        return self.projections[key]
+
+    def project_slice(self, value, offset, width):
+        op, bits, *args = self.nodes[value]
+        if op == "mux" and self.split_targets:
+            return self.mux(args[0], self.project(args[1], offset, width), self.project(args[2], offset, width))
         if op in ("&", "^", "|", "~"):
             return self.add(op, width, *(self.project(arg, offset, width) for arg in args))
         if op == "repeat" and self.width(args[0]) == 1:

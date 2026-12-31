@@ -19,7 +19,12 @@ class Processes(Expressions):
         self.clock = None
         self.initializing = False
         self.induction = set()
+        # Unlike assigned (intersection over paths), written includes
+        # every bit this process might drive, even on only one path.
+        self.written = {}
         self.partial_targets = set()
+        self.split_targets = set()
+        self.projections = {}
         self.forwarding = {}
 
     def rhs(self, target, expr):
@@ -109,7 +114,7 @@ class Processes(Expressions):
         if blocking:
             self.forwarding.setdefault(name, []).append(wires)
 
-    def insert(self, prior, low, width, value):
+    def insert(self, name, prior, low, width, value):
         bits = self.width(prior)
         if isinstance(low, tuple):
             index = low[1]
@@ -119,11 +124,14 @@ class Processes(Expressions):
             new = self.binary("<<", bits, self.resized(value, bits), index)
             return self.binary("|", bits, kept, new)
         parts = []
+        # Keep references to state and word defaults shared. Expanding
+        # each write through older ones can unfold an entire CAM per bit.
+        select = self.project if name in self.split_targets else self.part
         if low + width < bits:
-            parts.append(self.part(prior, low + width, bits - low - width))
+            parts.append(select(prior, low + width, bits - low - width))
         parts.append(value)
         if low:
-            parts.append(self.part(prior, 0, low))
+            parts.append(select(prior, 0, low))
         return self.cat(parts)
 
     def assign(self, expr):
@@ -148,14 +156,20 @@ class Processes(Expressions):
             bits = self.widths[name]
             if low == 0 and width == bits:
                 self.assigned[name] = -1
+                self.written[name] = -1
             else:
                 self.partial_targets.add(name)
-                if not isinstance(low, tuple):
-                    self.assigned[name] = self.assigned.get(name, 0) | (((1 << width) - 1) << low)
+                if isinstance(low, tuple):
+                    self.written[name] = -1
+                else:
+                    mask = ((1 << width) - 1) << low
+                    self.written[name] = self.written.get(name, 0) | mask
+                    self.assigned[name] = self.assigned.get(name, 0) | mask
                 old = dest.get(name)
                 if old is None:
-                    old = self.ref(name) if self.clock and name not in self.local_vars else self.literal(0, bits)
-                fragment = self.insert(old, low, width, fragment)
+                    external = (self.clock and name not in self.local_vars) or name in self.split_targets
+                    old = self.ref(name) if external else self.literal(0, bits)
+                fragment = self.insert(name, old, low, width, fragment)
             dest[name] = fragment
 
     def fork(self, test, yes, no):
@@ -370,6 +384,10 @@ class Processes(Expressions):
         for i, process in enumerate(procs):
             if any(self.unit.matches(pos, origin) for origin in process["origins"]):
                 return procs.pop(i)
+        if sym in self.unit.process_blocks:
+            for i, process in enumerate(procs):
+                if self.unit.generated_process(sym, process):
+                    return procs.pop(i)
         self.fail(sym, "Missing typed Moore process at this location")
 
     def sensitivity(self, events):
@@ -392,15 +410,32 @@ class Processes(Expressions):
             self.fail(expr, "Expected a signal or fixed slice in the sensitivity list")
         return pins
 
-    def check_sensitivity(self, sym, pins, updates):
+    def check_sensitivity(self, sym, pins, values):
         # Follow the final expressions, not the LHS or overwritten values.
         # This includes guarded reads, blocking temporaries and inlined functions.
-        reads = self.signal_reads(list(updates.values()), {}, memories=True)
+        reads = self.signal_reads(values, {}, memories=True)
         for name, bits in reads.items():
             if bits < 0 and isinstance(self.widths.get(name), int):
                 bits = (1 << self.widths[name]) - 1
             if bits & ~pins.get(name, 0):
                 self.fail(sym, "Incomplete sensitivity list for " + name)
+
+    def combinational_slices(self, name, value, sym):
+        # Each generate iteration can own separate lanes of a packed
+        # value. Join them through the same overlap and missing-bit checks
+        # as continuous assignments. A conditional write still needs a
+        # default for every bit that the process may touch.
+        mask = self.assigned.get(name, 0)
+        if not mask or mask != self.written.get(name):
+            self.fail(sym, "Inferred latch on " + name)
+        while mask:
+            low = (mask & -mask).bit_length() - 1
+            run = mask >> low
+            width = (run ^ (run + 1)).bit_length() - 1
+            part = self.project(value, low, width)
+            self.fragments.setdefault(name, []).append((low, width, part, sym))
+            yield part
+            mask ^= ((1 << width) - 1) << low
 
     def process(self, sym, procs):
         self.begin()
@@ -496,6 +531,15 @@ class Processes(Expressions):
                 self.fail(sym, "Asynchronous reset condition must match the sensitivity list")
             seq.update(reset=reset, reset_active_low=low, reset_values=values)
         self.statement(stmt)
+        if not self.clock and not explicit_hold:
+            # Ownership is known only after unrolling loops and merging
+            # branches. Re-evaluate partial drivers with the other lanes
+            # visible, leaving ordinary whole-word expressions intact.
+            split = {n for n in self.partial_targets - self.local_vars if not self.complete(n)}
+            if split:
+                self.begin()
+                self.split_targets = split
+                self.statement(stmt)
         if self.pending.keys() & self.reads.keys():
             self.fail(sym, "Mixed blocking and non-blocking assignments to a signal")
         updates = {**self.reads, **self.pending}
@@ -512,14 +556,16 @@ class Processes(Expressions):
                 self.wire(name, self.widths[name])
             else:
                 updates.pop(name, None)
-        for name in updates:
-            self.driver(name, sym)
+        pieces = []
+        for name in list(updates):
             self.positions[name] = self.unit.position(sym.location)
+            if not self.clock and not explicit_hold and not self.complete(name):
+                pieces.extend(self.combinational_slices(name, updates.pop(name), sym))
+            else:
+                self.driver(name, sym)
         if not self.clock:
             for name in updates:
                 if not self.complete(name):
-                    if not explicit_hold:
-                        self.fail(sym, "Inferred latch on " + name)
                     # fork() supplies an unchanged reference on the closed
                     # path. A masked write would require bit-wise storage.
                     if name in self.partial_targets:
@@ -528,7 +574,7 @@ class Processes(Expressions):
                         self.fail(sym, "Initial value on transparent latch " + name)
                     self.latches.add(name)
             if sensitivity is not None:
-                self.check_sensitivity(sym, sensitivity, updates)
+                self.check_sensitivity(sym, sensitivity, pieces + list(updates.values()))
             self.comb.update(updates)
         elif updates:
             if "reset" in seq:

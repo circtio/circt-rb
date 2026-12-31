@@ -116,6 +116,16 @@ class Expressions:
 
     def binary(self, op, width, left, right):
         a, b = self.number(left), self.number(right)
+        if a is not None and b and op in ("/", "%", "divs", "mods"):
+            # SystemVerilog divides integers toward zero. Python's //
+            # rounds down, and a float would lose precision on wide words.
+            if op in ("divs", "mods"):
+                sign = 1 << (self.width(left) - 1)
+                a, b = (a ^ sign) - sign, (b ^ sign) - sign
+            quotient = abs(a) // abs(b)
+            if (a < 0) != (b < 0):
+                quotient = -quotient
+            return self.literal(a - b * quotient if op in ("%", "mods") else quotient, width)
         if a is not None and b is not None and op in ("slt", "sgt", "sle", "sge"):
             sign = 1 << (self.width(left) - 1)
             pred = {"slt": "<", "sgt": ">", "sle": "ule", "sge": "uge"}[op]
@@ -229,6 +239,8 @@ class Expressions:
         low = self.number(index)
         if low is None:
             value = self.binary(">>", self.width(value), value, index)
+        elif self.split_targets and self.nodes[value][0] == "cat":
+            return self.project(value, low, expr.type.bitWidth)
         return self.part(value, low or 0, expr.type.bitWidth)
 
     def condition(self, conditions):

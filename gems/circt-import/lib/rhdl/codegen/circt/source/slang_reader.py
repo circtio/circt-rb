@@ -53,21 +53,25 @@ def check_generate(symbol, unit):
                             expr.visit(check)
 
 
-def members(scope, unit):
+def members(scope, unit, blocks=()):
     """Visit only live generate branches and use CIRCT's generate names."""
+    if isinstance(scope, sv.GenerateBlockSymbol):
+        blocks = (*blocks, unit.position(scope.location))
     for sym in scope:
         if isinstance(sym, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
             check_generate(sym, unit)
         if isinstance(sym, sv.GenerateBlockArraySymbol):
             for block in sym.entries:
                 if not block.isUninstantiated:
-                    yield from members(block, unit)
+                    yield from members(block, unit, blocks)
         elif isinstance(sym, sv.GenerateBlockSymbol):
             if not sym.isUninstantiated:
-                yield from members(sym, unit)
+                yield from members(sym, unit, blocks)
         elif isinstance(sym, sv.InstanceArraySymbol):
-            yield from members(sym.elements, unit)
+            yield from members(sym.elements, unit, blocks)
         else:
+            if blocks and isinstance(sym, sv.ProceduralBlockSymbol):
+                unit.process_blocks[sym] = blocks
             yield sym
 
 
@@ -94,6 +98,7 @@ class Translation:
         self.checked_constants = {p for p in self.top.body.parameters if p.name in overrides}
         self.units = {}
         self.notices = {}
+        self.process_blocks = {}
 
     def notice(self, location):
         """Keep leading attribution, including files with a timescale preamble."""
@@ -125,6 +130,25 @@ class Translation:
         # from includes even when their line and column numbers coincide.
         return (origin["line"] == pos["line"] and origin["column"] in (0, pos["column"])
                 and os.path.relpath(origin["file"], self.req["root"]) == pos["source"])
+
+    def generated_process(self, sym, process):
+        # Moore can put the generate block's location on every procedure
+        # in that block. Disambiguate them with a clock or assignment from
+        # inside this particular Slang syntax span in the same source file.
+        if not any(self.matches(b, o) for b in self.process_blocks[sym] for o in process["origins"]):
+            return False
+        span = sym.syntax.sourceRange
+        first, last = self.position(span.start), self.position(span.end)
+        if first["source"] != last["source"]:
+            return False
+        for item in process["events"] or process["writes"]:
+            for origin in item["origins"]:
+                if os.path.relpath(origin["file"], self.req["root"]) != first["source"]:
+                    continue
+                point = origin["line"], origin["column"]
+                if (first["line"], first["column"]) <= point < (last["line"], last["column"]):
+                    return True
+        return False
 
     def error(self, node, message):
         loc = node.location if hasattr(node, "location") else node.sourceRange.start
@@ -211,6 +235,10 @@ class Translation:
             result[name], metadata["modules"][name] = mod.translate()
             result[name]["notice"] = self.notice(mod.instance.definition.location)
             result[name]["definition"] = mod.instance.definition.name
+        # Shared children can precede a parent in discovery order.
+        # Resolve packed feedback only once all register ports are known.
+        for mod in self.units.values():
+            mod.route_concats()
         return {"metadata": metadata, "modules": result}
 
 
