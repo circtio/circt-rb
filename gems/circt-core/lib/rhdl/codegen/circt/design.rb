@@ -3,6 +3,7 @@
 require 'json'
 require_relative 'host'
 require_relative 'source_map'
+require_relative 'typed_view'
 require_relative 'firrtl'
 
 module RHDL
@@ -58,18 +59,31 @@ module RHDL
           return input.flat if input.is_a?(self)
           return input if PROJECTION_LOCK.synchronize { PROJECTIONS.key?(input) }
 
-          modules = input.respond_to?(:modules) ? Array(input.modules) : [input]
+          from_nodes(input).flat
+        end
+
+        # Hand-built modules are frontend input, just like elaborated Ruby
+        # generators. Preserve the complete library and select the requested
+        # top as the final entry, the convention used by compile_entries.
+        def self.from_nodes(input, top: nil)
+          modules = Array(input.respond_to?(:modules) ? input.modules : input)
           unless !modules.empty? && modules.all? { |mod| mod.is_a?(IR::ModuleOp) }
-            raise ArgumentError, "Unsupported IR object for CIRCT runtime JSON: #{input.class}"
+            raise ArgumentError, "Unsupported CIRCT node package: #{input.class}"
           end
           if input.respond_to?(:success?) && !input.success?
             raise ArgumentError, 'Cannot compile a failed CIRCT import'
           end
 
-          root = root_module(modules)
-          raise ArgumentError, 'Expected a single top module in CIRCT package' unless root
+          selected = top&.to_s || root_module(modules)&.name&.to_s
+          raise ArgumentError, 'Expected a single top module in CIRCT package' unless selected
 
-          from_mlir(MLIR.generate(modules), top: root.name).flat
+          roots, others = modules.partition { |mod| mod.name.to_s == selected }
+          raise KeyError, "Top module '#{selected}' not found in CIRCT package" if roots.empty?
+
+          entries = (others + roots).map { |mod| [mod, nil, false, nil] }
+          compile_entries(entries, fresh: true)
+        rescue FrontendError => e
+          raise InvalidModule, e.message
         end
 
         def self.root_module(modules)
@@ -100,13 +114,11 @@ module RHDL
         end
 
         def self.from_firrtl(text, top: nil, allow_latches: false)
+          raise ArgumentError, 'Expected FIRRTL source text' unless text.is_a?(String)
+
           design = allocate
-          firrtl = text.dup.freeze
-          source = FIRRTL::Lowering.lower(firrtl, allow_latches: allow_latches)
-          top = FIRRTL.circuit_name(firrtl) if top.to_s.empty?
-          design.send(:initialize_verified, source, top, nil, nil, firrtl: firrtl,
+          design.send(:initialize_verified, nil, top, nil, nil, firrtl: text.dup.freeze,
                       provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl', 'allow_latches' => allow_latches })
-          FIRRTL::Lowering.validate_latches!(design) if allow_latches
           design
         end
 
@@ -122,25 +134,11 @@ module RHDL
             raise ArgumentError, "Wrapper must instantiate imported top #{top_name}"
           end
 
-          # A board can also bind a sibling definition in the translation
-          # unit. Build its stub from the verified interface without lowering
-          # the implementation or pulling unrelated roots into the model.
-          declarations = wrapper.instances.map { |inst| inst.module_name.to_s }.uniq.map do |name|
-            child = definitions.fetch(name) { raise ArgumentError, "Unknown wrapper dependency #{name}" }
-            ports = child.ports.map do |port|
-              IR::Port.new(name: port.name, direction: port.direction, width: port.width)
-            end
-            IR::ModuleOp.new(name: name, ports: ports, nets: [], regs: [], assigns: [], processes: [],
-                             parameters: child.attributes.fetch('parameters', {}))
-          end
-          lookup = MLIR.build_module_lookup(declarations)
-          stubs = declarations.map { |mod| MLIR::ModuleEmitter.new(mod).declaration }
           sources = @source_files.dup
-          body = MLIR.generate_module(wrapper, module_lookup: lookup, sources: sources)
-          linked = Host.link_wrapper(bytecode, (stubs << body).join("\n"))
+          linked = NativeBuilder.wrap(@native, wrapper, sources: sources)
           result = self.class.allocate
-          result.send(:initialize_verified, linked, wrapper.name, nil, @hints,
-                      generated: body, sources: sources, provenance: provenance)
+          result.send(:initialize_verified, linked.fetch('linked'), wrapper.name, nil, @hints,
+                      generated: linked.fetch('generated'), sources: sources, provenance: provenance)
           result
         end
 
@@ -227,29 +225,14 @@ module RHDL
             return
           end
 
-          @source_map = @component_names.keys.to_h { |name| [name, :generated] }.freeze
-          @top_name = elaborated.last.name.to_s.dup.freeze
-          @firrtl = input.text
-          @source_files = input.files
-          @provenance = { 'frontend' => 'ruby', 'lowering' => 'firrtl', 'latches' => input.latches }.freeze
-          @mlir = FIRRTL::Lowering.lower(@firrtl, allow_latches: !input.latches.empty?).freeze
-          @top_mlir = @mlir
-          verified = Verifier.compile(@mlir)
-          @fingerprint = verified.fingerprint
-          @bytecode = verified.bytecode
-          @views = {}
-          @view_lock = Mutex.new
-          freeze_graph(@source_files)
-          FIRRTL::Lowering.validate_latches!(self) unless input.latches.empty?
-          @flat = {}
-          @flat_lock = Mutex.new
-          freeze
+          initialize_verified(nil, elaborated.last.name, nil, nil, firrtl: input.text, sources: input.files,
+                              provenance: { 'frontend' => 'ruby', 'lowering' => 'firrtl', 'latches' => input.latches })
         end
 
-        # Ordinary elaboration pays the inspection cost only when a typed
-        # consumer asks for it. Direct MLIR uses this same view to select a top.
+        # The native design owns the verified graph. Only inspection clients
+        # need a Ruby representation of every operation in the input library.
         def definitions
-          @view_lock.synchronize { @views[:definitions] ||= Host.read(bytecode) }
+          @view_lock.synchronize { @views[:definitions] ||= Host.definitions(@native.call('definitions')) }
         end
 
         def top
@@ -261,12 +244,17 @@ module RHDL
         end
 
         def debug_map
-          all = hierarchy
           @view_lock.synchronize do
-            # Build provenance includes the original input bytes. Operation
-            # identities must survive reopening the exact verified bytecode.
-            @views[:debug_map] ||= SourceMap.new(all, top_name, Digest::SHA256.hexdigest(bytecode), @source_files)
+            @views[:debug_map] ||= SourceMap.new(@native.call('source-map', JSON.generate(files: @source_files)))
           end
+        end
+
+        def physical_names
+          @view_lock.synchronize { @views[:physical_names] ||= JSON.parse(@native.call('physical-names'), freeze: true) }
+        end
+
+        def independent_feedback?
+          @native.query('feedback-independent')
         end
 
         # LLHD has event semantics. Only the zero-delay forms the host can
@@ -278,7 +266,7 @@ module RHDL
             @views[:execution] ||= if all.values.any? { |mod| mod.operations.any? { |op| op.name == 'llhd.sig' } }
                                      source = Host.project(bytecode, all.keys)
                                      normalized = Host.normalize_signals(source)
-                                     reachable(Host.read(Verifier.compile(normalized).bytecode), top_name)
+                                     self.class.from_mlir(normalized, top: top_name).hierarchy
                                    else
                                      all
                                    end
@@ -286,12 +274,11 @@ module RHDL
         end
 
         def typed_modules
-          all = execution_hierarchy
-          names = @hints && all.equal?(hierarchy) ? debug_map.verified_names(@hints) : {}
           @view_lock.synchronize do
             @views[:modules] ||= begin
-              require_relative 'typed_view'
-              result = all.keys.map { |name| TypedView.new(all, name, local: true, hints: names).build }
+              data = JSON.generate({ files: @source_files, hints: @hints }, max_nesting: false)
+              modules = JSON.parse(@native.call('modules', data, error: TypedView::Unsupported))
+              result = TypedView.decode(modules)
               freeze_graph(result)
               result
             end
@@ -299,7 +286,7 @@ module RHDL
         end
 
         def interface
-          definitions.fetch(top_name).ports
+          @interface
         end
 
         def operations
@@ -308,29 +295,42 @@ module RHDL
 
         def hierarchy
           all = definitions
-          @view_lock.synchronize { @views[:hierarchy] ||= reachable(all, top_name) }
+          @view_lock.synchronize { @views[:hierarchy] ||= @order.to_h { |n| [n, all.fetch(n)] }.freeze }
         end
 
         def executable!
-          missing = hierarchy.values.select(&:external?).map(&:name)
-          raise ArgumentError, "Unbound external modules #{missing.join(', ')}" unless missing.empty?
+          raise ArgumentError, "Unbound external modules #{@external.join(', ')}" unless @external.empty?
 
           self
         end
 
-        def runtime_mlir
-          names = hierarchy.keys
-          return mlir if names.size == definitions.size
-
-          @view_lock.synchronize { @views[:selected] ||= Host.project(bytecode, names) }
+        def synthesized
+          JSON.parse(@native.call('synth', error: TypedView::Unsupported))
         end
 
-        # Compilation identity is distinct from the translation-unit digest.
-        # Include a namespace for the plan ABI and deterministic option order.
+        def runtime_mlir
+          return mlir if @complete
+
+          @view_lock.synchronize do
+            @views[:selected] ||= @native.call('project').force_encoding(Encoding::UTF_8).freeze
+          end
+        end
+
         def model_key(backend, target: RUBY_PLATFORM, abi: 1, **options)
-          identity = [fingerprint, top_name, PROFILE, Verifier::RELEASE, backend.to_s,
-                      target.to_s, abi, canonical_options(options)]
-          Digest::SHA256.hexdigest(JSON.generate(identity))
+          @native.call('model-key', JSON.generate(backend: backend.to_s, target: target.to_s, abi: abi, options: options))
+        end
+
+        def native_plan(backend:, target:, model_id:)
+          executable!
+          data = JSON.generate(backend: backend.to_s, target: target.to_s, model_id: model_id)
+          @native.call('plan', data, error: TypedView::Unsupported)
+        end
+
+        def native_model(backend:, target:, cache: nil, debug: false, **options)
+          executable!
+          data = JSON.generate(backend: backend.to_s, target: target.to_s, cache: cache && File.expand_path(cache),
+                               debug: debug, files: @source_files, options: options)
+          @native.call('build-model', data).force_encoding(Encoding::UTF_8)
         end
 
         def flat(prefix: '')
@@ -356,10 +356,18 @@ module RHDL
 
         def initialize_verified(source, selected, emission, hints, generated: nil, sources: nil, provenance: nil, firrtl: nil)
           @firrtl = firrtl
-          verified = Verifier.compile(source)
-          @bytecode = verified.bytecode
-          @fingerprint = verified.fingerprint
-          @mlir = source.b.start_with?("ML\xefR".b) ? Host.project(bytecode) : source.dup.freeze
+          @native = compile_native(source, selected, firrtl, provenance)
+          metadata = JSON.parse(@native.call('metadata'), freeze: true)
+          @bytecode = @native.call('bytecode').freeze
+          @fingerprint = metadata.fetch('fingerprint')
+          @mlir = @native.call('mlir').force_encoding(Encoding::UTF_8).freeze
+          @top_name = metadata.fetch('top')
+          @order = metadata.fetch('hierarchy')
+          @complete = metadata.fetch('complete')
+          @external = metadata.fetch('external')
+          @interface = metadata.fetch('ports').map do |p|
+            Host::Port.new(p.fetch('name'), p.fetch('direction').to_sym, p.fetch('type'), p.fetch('width')).freeze
+          end.freeze
           @views = {}
           @view_lock = Mutex.new
           @source_files = sources || Array(emission&.files).to_h { |file| [file.to_s, Digest::SHA256.file(file).hexdigest] }
@@ -369,22 +377,12 @@ module RHDL
           provided = hints || emission&.hints
           @hints = JSON.parse(JSON.generate(provided)) if provided
           freeze_graph(@hints) if @hints
-          all = definitions
-          if selected.to_s.empty?
-            roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
-            unless roots.size == 1
-              raise TopSelectionError.new(@mlir, all, roots: roots) if roots.any? || all.values.all?(&:external?)
-
-              raise ArgumentError, 'Expected a single top module, no root found'
-            end
-            selected = roots.first
-          end
-          @top_name = selected.to_s.dup.freeze
-          raise TopSelectionError.new(@mlir, all, missing: @top_name) unless all.key?(@top_name)
           @top_mlir = generated&.freeze || @mlir
-          @source_map = hierarchy.keys.to_h do |name|
-            [name, generated && name == top_name ? :generated : :source]
-          end.freeze
+          @source_map = if @component_names && firrtl
+                          @component_names.keys.to_h { |name| [name, :generated] }
+                        else
+                          @order.to_h { |name| [name, generated && name == top_name ? :generated : :source] }
+                        end.freeze
           @component_names ||= {}.freeze
           @external_state_modules ||= [].freeze
           @flat = {}
@@ -392,31 +390,33 @@ module RHDL
           freeze
         end
 
-        def reachable(all, name, done = {}, active = {})
-          return if done.key?(name)
-          raise ArgumentError, "Recursive CIRCT instance at #{name}" if active[name]
-
-          active[name] = true
-          mod = all.fetch(name) { raise ArgumentError, "Unresolved CIRCT module #{name}" }
-          mod.children.each { |child| reachable(all, child, done, active) }
-          active.delete(name)
-          done[name] = mod
-          active.empty? ? done.freeze : done
-        end
-
-        def canonical_options(value)
-          case value
-          when Hash
-            value.map { |key, item| [key.to_s, canonical_options(item)] }.sort_by(&:first).to_h
-          when Array then value.map { |item| canonical_options(item) }
-          else value
+        def compile_native(source, selected, firrtl, provenance)
+          if firrtl
+            latches = provenance['allow_latches'] || !Array(provenance['latches']).empty?
+            return NativeCore.compile(:firrtl, firrtl, top: selected, allow_latches: latches)
           end
+
+          NativeCore.compile(:mlir, source, top: selected)
+        rescue FrontendError => e
+          raise TypedView::Unsupported, e.message if e.message.match?(/\A\S+ \S+ at |combinational cycle through/)
+
+          raise
+        rescue InvalidModule => e
+          # Only a library inventory needs unselected definitions. Diagnostic
+          # handling must not run a different lowering for a failed design.
+          raise unless e.message.start_with?('Unknown CIRCT top ', 'Expected a single top module,')
+
+          bytes = Verifier.compile(source).bytecode
+          all = Host.read(bytes)
+          text = source.b.start_with?("ML\xefR".b) ? Host.project(bytes) : source
+          roots = all.values.reject(&:external?).map(&:name) - all.values.flat_map(&:children)
+          raise TopSelectionError.new(text, all, missing: (selected unless selected.to_s.empty?), roots: roots)
         end
 
-        # Resolve instance connections directly from typed operation results.
         def project_flat(prefix)
-          require_relative 'typed_view'
-          mod = TypedView.lower(executable!, prefix: prefix)
+          executable!
+          body = @native.call('flat', JSON.generate(prefix: prefix), error: TypedView::Unsupported)
+          mod = TypedView.decode([JSON.parse(body)]).first
           freeze_graph(mod)
           PROJECTION_LOCK.synchronize { PROJECTIONS[mod] = true }
           mod
@@ -460,7 +460,7 @@ module RHDL
             @definitions = {}
             @active = {}
             @root = visit(component, top_name, **bindings)
-            assign_names
+            NativeBuilder.specialize(@definitions.values, @root)
           end
 
           # Reuse requires the exact file and unchanged declarations for
@@ -532,24 +532,6 @@ module RHDL
             @definitions[key] = Definition.new(component, binding, children, name.dup, memory_data)
           end
 
-          def assign_names
-            # Definitions are in postorder. If two parents bind different
-            # versions of a child, their symbols must differ as well.
-            groups = @definitions.values.group_by(&:name)
-            @definitions.each_value do |definition|
-              next if definition.equal?(@root) || groups.fetch(definition.name).size == 1
-
-              params = definition.parameters.sort_by { |key, _| key.to_s }
-              signature = [definition.component.name, params]
-              signature << definition.memory_data if definition.memory_data.any?
-              signature << definition.children.transform_values(&:name) if definition.children.any?
-              digest = Digest::SHA256.hexdigest(JSON.generate(signature))
-              definition.name = "#{definition.name}__#{digest[0, 12]}"
-            end
-            names = @definitions.values.map(&:name)
-            raise ArgumentError, 'Conflicting CIRCT module names' unless names.uniq.length == names.length
-          end
-
           def bind_instances(mod, definition)
             return mod if mod.instances.empty?
 
@@ -560,16 +542,7 @@ module RHDL
               raise ArgumentError, "Unknown instance #{mod.name}.#{instance.name}" unless child
 
               target = @modules.fetch(child)
-              connections = instance.connections.dup
-              connected = connections.map { |conn| conn.port_name.to_s }.to_set
-              target.ports.each do |port|
-                next if port.direction.to_s != 'in' || connected.include?(port.name.to_s)
-                # The MLIR instance requires one operand per input. Keep its
-                # zero tie-off visible to the runtime and netlist as well.
-                value = IR::Literal.new(value: port.default || 0, width: port.width)
-                connections << IR::PortConnection.new(port_name: port.name, signal: value, direction: :in)
-              end
-              IR::Instance.new(name: instance.name, module_name: target.name, connections: connections,
+              IR::Instance.new(name: instance.name, module_name: target.name, connections: instance.connections,
                                parameters: target.parameters)
             end
             mod.with(instances: instances)

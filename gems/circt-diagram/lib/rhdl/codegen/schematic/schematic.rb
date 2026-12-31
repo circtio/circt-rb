@@ -34,7 +34,7 @@ module RHDL
         # the simulator. Caller-provided legacy hashes only have a set of names.
         if design
           definitions = design.execution_hierarchy
-          frame = CIRCT::FlatNames.build(definitions, design.top_name)
+          frame = CIRCT::FlatNames.build(design)
           live_names = LiveSignals.new(definitions, design.top_name, frame, hierarchy, live_names)
         end
         components = []

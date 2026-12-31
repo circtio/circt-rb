@@ -17,7 +17,9 @@ program = <<~'RUBY'
   dut = Inverter.new('inv')
   result = [0, 1].map { |bit| dut.set_input(:a, bit); dut.propagate; dut.get_output(:y) }
   abort 'reference loaded Fiddle' if defined?(Fiddle)
-  abort 'reference loaded a compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen::CIRCT::NativeCore)
+  if ENV['RHDL_MINIMAL_RUNTIME'] == '1' && (defined?(CIRCT::Compiler) || defined?(RHDL::Codegen::CIRCT::NativeCore))
+    abort 'reference loaded a compiler'
+  end
   puts "CIRCT reference #{result.inspect}"
 RUBY
 
@@ -26,9 +28,6 @@ Dir.mktmpdir('circt-reference') do |dir|
     lib = File.expand_path("../gems/#{name}/lib", __dir__)
     dest = File.join(dir, name, 'lib')
     Dir.glob('**/*.rb', base: lib).each do |file|
-      next if %w[circt/core.rb circt/verifier.rb rhdl/codegen.rb].include?(file)
-      next if file.start_with?('rhdl/codegen/') && file != 'rhdl/codegen/circt/ir.rb'
-
       target = File.join(dest, file)
       FileUtils.mkdir_p(File.dirname(target))
       FileUtils.cp(File.join(lib, file), target)
@@ -40,6 +39,17 @@ Dir.mktmpdir('circt-reference') do |dir|
   ruby = RbConfig.ruby
   includes = ['-I', paths.join(File::PATH_SEPARATOR)]
   expected = 'CIRCT reference [1, 0]'
+  # First try ordinary Ruby with the SDK files but no circt-host checkout.
+  # The compiler facade may load, the shared library must stay unloaded.
+  out, err, status = Open3.capture3(env.merge('RHDL_MINIMAL_RUNTIME' => nil), ruby, *includes, '-e', program, **options)
+  abort "Standalone SDK failed\n#{out}#{err}" unless status.success? && out.strip == expected
+  puts 'Verified Ruby DSL before cloning the shared compiler.'
+
+  # Minimal mode also works with the compiler implementation removed.
+  %w[circt/core.rb circt/verifier.rb rhdl/codegen.rb].each { |file| FileUtils.rm_f(File.join(paths.first, file)) }
+  Dir.glob('rhdl/codegen/**/*.rb', base: paths.first).each do |file|
+    FileUtils.rm_f(File.join(paths.first, file)) unless file == 'rhdl/codegen/circt/ir.rb'
+  end
   script = "abort 'unexpected RubyGems activation' if defined?(Gem)\n" + program
   out, err, status = Open3.capture3(env, ruby, '--disable-gems', *includes, '-e', script, **options)
   abort "Reference Ruby failed\n#{out}#{err}" unless status.success? && out.strip == expected

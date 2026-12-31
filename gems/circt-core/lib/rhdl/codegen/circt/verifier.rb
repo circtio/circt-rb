@@ -52,10 +52,8 @@ module RHDL
             check_version!(path, identity)
           end
 
-          bytecode, error, status = Open3.capture3(path, *FLAGS, stdin_data: mlir, binmode: true)
-          unless status.success? && bytecode.start_with?("ML\xefR".b)
-            raise InvalidModule, "CIRCT verification failed (#{RELEASE})\n#{error}"
-          end
+          require_relative 'native_core'
+          bytecode = NativeCore.call('verify', mlir, error: InvalidModule)
 
           # Preserve SSA names and provenance in the key even where CIRCT can
           # discard them during serialization.

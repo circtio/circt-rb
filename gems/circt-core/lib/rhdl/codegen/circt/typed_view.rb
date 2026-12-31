@@ -1,387 +1,115 @@
 # frozen_string_literal: true
 
 require_relative 'ir'
-require_relative 'flat_names'
-require_relative 'typed_memory'
 
 module RHDL
   module Codegen
     module CIRCT
-      # Resolve the verified SSA use-def graph by value identity. There are no
-      # SSA names to reconstruct from assembly. Registers and instance outputs
-      # bind before their operands, allowing legal feedback through state.
+      # Lazy compatibility objects for Ruby inspection, code generation and
+      # schematics. The core already resolved SSA, memories and feedback.
       class TypedView
-        include TypedMemory
-        BINARY = {
-          'comb.add' => :+, 'comb.sub' => :-, 'comb.mul' => :*, 'comb.divu' => :/,
-          'comb.divs' => :divs, 'comb.modu' => :%, 'comb.mods' => :mods,
-          'comb.and' => :&, 'comb.or' => :|, 'comb.xor' => :^, 'comb.shl' => :<<,
-          'comb.shru' => :>>, 'comb.shrs' => :'>>>'
-        }.freeze
-        PREDICATES = %i[== != slt sle sgt sge < <= > >= == !=].freeze
-        CLOCK_LEVELS = {
-          '#seq<clock_constant low> : !seq.clock' => 0,
-          '#seq<clock_constant high> : !seq.clock' => 1
-        }.freeze
-        REGISTERS = FlatNames::REGISTERS
         class Unsupported < ArgumentError
           attr_reader :operation
 
           def initialize(message, operation: nil)
-            @operation = operation
+            @operation = operation || message[/\A\S+ (\S+) at /, 1]
             super(message)
           end
         end
 
         def self.lower(design, prefix: '')
-          prefix = "#{prefix}__" unless prefix.empty? || prefix.end_with?('__')
-          new(design.execution_hierarchy, design.top_name, prefix: prefix, probes: true).build
+          design.flat(prefix: prefix)
         end
 
-        def initialize(hierarchy, name, prefix: '', model: nil, local: false, hints: {}, probes: false, scope: nil)
-          @local = local
-          @probes = probes
-          @hierarchy = hierarchy
-          @mod = hierarchy.fetch(name)
-          @prefix = prefix
-          @model = model || IR::ModuleOp.new(name: name, ports: [], nets: [], regs: [], assigns: [],
-                                            processes: [], instances: [], memories: [], write_ports: [],
-                                            parameters: @mod.attributes.fetch('parameters', {}))
-          @values = {}
-          @producers = {}
-          @active = {}
-          @slices = {}
-          @holds = {}
-          @outputs = []
-          @scope = scope || FlatNames.build(hierarchy, name, prefix: prefix, local: local)
-          @children = {}.compare_by_identity
-          @read_latencies = {}
-          @hints = {}.compare_by_identity
-          @mod.operations.each_with_index do |op, i|
-            @hints[op] = hints["#{name}/#{i}"] unless hints.empty?
-            op.results.each { |result| @producers[result.id] = op }
+        def self.decode(units)
+          ports = units.to_h do |unit|
+            [unit.fetch('name'), unit.fetch('ports').to_h { |port| [port.fetch('name'), port] }]
           end
+          units.map { |unit| new(ports).decode(unit) }
         end
 
-        def build
-          output = @mod.operations.find { |op| op.name == 'hw.output' }
-          declare_ports
-          @mod.operations.each { |op| declare_firmem(op) if op.name == 'seq.firmem' }
-          @mod.operations.each { |op| declare(op) }
-          # Graph regions allow forward references. Start at the observed
-          # outputs so that a mux hold retains the final value of the bus,
-          # including reset priority and later partial assignments.
-          output&.operands&.each { |id| value(id) }
-          @mod.operations.each do |op|
-            case op.name
-            when *REGISTERS
-              op.results.first.depth.positive? ? array_register(op) : register(op)
-            when 'seq.firmem' then next
-            when 'seq.firmem.write_port' then firmem_write(op)
-            when 'seq.firmem.read_port' then firmem_read(op)
-            when 'hw.instance' then instance(op)
-            when 'hw.output'
-              @outputs.zip(op.operands).each do |signal, id|
-                source = value(id)
-                drive(signal.name, source) unless source.equal?(signal)
-              end
-            when 'dbg.variable', 'dbg.scope' then next
-            else
-              unsupported(op) if op.results.empty?
-              op.results.each { |result| value(result.id) }
+        def initialize(ports)
+          @ports = ports
+          @exprs = []
+          @resets = {}
+        end
+
+        def decode(unit)
+          unit.fetch('exprs').each { |item| @exprs << expression(*item.first) }
+          processes = unit.fetch('processes').map { |p| process(p) }
+          IR::ModuleOp.new(
+            name: unit.fetch('name'), parameters: parameters(unit),
+            ports: unit.fetch('ports').map do |p|
+              IR::Port.new(name: p.fetch('name'), width: p.fetch('width'), direction: p.fetch('direction').to_sym)
+            end,
+            nets: unit.fetch('nets').map { |net| IR::Net.new(name: net.fetch('name'), width: net.fetch('width')) },
+            regs: unit.fetch('regs').map do |reg|
+              name = reg.fetch('name')
+              IR::Reg.new(name: name, width: reg.fetch('width'), initial_value: reg['preset']&.to_i, reset_value: @resets[name])
+            end,
+            assigns: unit.fetch('assigns').map do |a|
+              IR::Assign.new(target: a.fetch('target'), expr: @exprs.fetch(a.fetch('expr')))
+            end,
+            processes: processes, instances: unit.fetch('instances').map { |i| instance(i) },
+            memories: unit.fetch('memories').map do |m|
+              image = m.fetch('initial_data')
+              IR::Memory.new(name: m.fetch('name'), width: m.fetch('width'), depth: m.fetch('depth'),
+                             initial_data: image.empty? ? nil : image.map(&:to_i))
+            end,
+            write_ports: unit.fetch('write_ports').map do |p|
+              IR::MemoryWritePort.new(memory: p.fetch('memory'), clock: p.fetch('clock'),
+                                      addr: @exprs.fetch(p.fetch('addr')), data: @exprs.fetch(p.fetch('data')),
+                                      enable: @exprs.fetch(p.fetch('enable')))
             end
-          end
-          expose_probes if @probes
-          @model
+          )
         end
 
         private
 
-        # Bind public probes after resolving the circuit so they never
-        # affect how data, clocks or resets are connected.
-        def expose_probes
-          @scope.probes.each do |op, label|
-            expr = @values[op.results.first.id]
-            next unless expr.is_a?(IR::Expr)
+        def parameters(object)
+          object.fetch('parameters').to_h { |name, encoded| [name.to_sym, JSON.parse(encoded)] }
+        end
 
-            target = net(@scope.labels.fetch(label), expr.width)
-            drive(target.name, expr)
+        def process(p)
+          reset_values = p.fetch('reset_values').transform_values(&:to_i)
+          @resets.merge!(reset_values)
+          statements = p.fetch('statements').map do |item|
+            a = item.fetch('assign')
+            IR::SeqAssign.new(target: a.fetch('target'), expr: @exprs.fetch(a.fetch('expr')))
           end
+          IR::Process.new(name: statements.first.target, clock: p.fetch('clock'), clocked: true,
+                          reset: p['reset'], reset_kind: p.fetch('reset_kind').to_sym,
+                          reset_active_low: p.fetch('reset_active_low'), reset_values: reset_values,
+                          statements: statements)
         end
 
-        def unsupported(op, reason = 'unsupported operation')
-          raise Unsupported.new("#{@mod.name} #{op.name} at #{op.location} (#{reason})", operation: op.name)
-        end
-
-        def declare_ports
-          input = 0
-          @mod.ports.each do |port|
-            name = @scope.labels.fetch(port.name)
-            raise Unsupported, "Unsupported port type #{port.type} on #{name}" if port.width.zero?
-
-            signal = IR::Signal.new(name: name, width: port.width)
-            if @scope.state_outputs.key?(port.name)
-              @values[@scope.state_outputs.fetch(port.name)] = signal
-            elsif @prefix.empty?
-              @model.ports << IR::Port.new(name: name, direction: port.direction, width: port.width)
-            else
-              @model.nets << IR::Net.new(name: name, width: port.width)
-            end
-            if port.direction == :in
-              @values[input] = signal
-              input += 1
-            else
-              @outputs << signal
-            end
+        def instance(i)
+          target = i.fetch('module_name')
+          connections = i.fetch('connections').map do |name, value|
+            port = @ports.dig(target, name)
+            input = value.is_a?(Integer)
+            signal = input ? @exprs.fetch(value) : value
+            IR::PortConnection.new(port_name: name, signal: signal, direction: input ? :in : :out,
+                                   width: port ? port.fetch('width') : (signal.width if input))
           end
+          IR::Instance.new(name: i.fetch('name'), module_name: target, connections: connections, parameters: parameters(i))
         end
 
-        def declare(op)
-          result = op.results.first
-          case op.name
-          when 'seq.firmem.read_port'
-            if @read_latencies[op.operands.first] == 1
-              @values[result.id] = IR::Signal.new(name: @scope.fresh("read_#{result.id}"), width: result.width)
-            end
-          when *REGISTERS
-            return declare_array(op) if result.depth.positive?
-            return if @values.key?(result.id)
-
-            name = @scope.storage_name(op) { "reg_#{result.id}" }
-            @values[result.id] = IR::Signal.new(name: name, width: result.width)
-          when 'hw.instance'
-            child = @hierarchy.fetch(op.attributes.fetch('moduleName'))
-            scope = @scope.children.fetch(op) unless @local
-            @children[op] = [child, scope]
-            child.ports.select { |p| p.direction == :out }.zip(op.results).each do |port, output|
-              @values[output.id] = if @local
-                                     net(@scope.fresh("#{op.attributes.fetch('instanceName')}.#{port.name}"), port.width)
-                                   else
-                                     IR::Signal.new(name: scope.labels.fetch(port.name), width: port.width)
-                                   end
-            end
-          end
-        end
-
-        def instance(op)
-          child, scope = @children.fetch(op)
-          if @local
-            inputs = op.operands.each
-            outputs = op.results.each
-            connections = child.ports.map do |port|
-              signal = if port.direction == :in
-                         value(inputs.next)
-                       else
-                         @values.fetch(outputs.next.id).name
-                       end
-              IR::PortConnection.new(port_name: port.name, signal: signal, direction: port.direction, width: port.width)
-            end
-            @model.instances << IR::Instance.new(name: op.attributes.fetch('instanceName'),
-                                                 module_name: child.name, connections: connections,
-                                                 parameters: op.attributes.fetch('parameters', {}))
-            return
-          end
-          self.class.new(@hierarchy, child.name, prefix: scope.prefix, model: @model, probes: @probes, scope: scope).build
-          child.ports.select { |p| p.direction == :in }.zip(op.operands).each do |port, id|
-            drive(scope.labels.fetch(port.name), value(id))
-          end
-        end
-
-        def net(name, width)
-          @model.nets << IR::Net.new(name: name, width: width)
-          IR::Signal.new(name: name, width: width)
-        end
-
-        def drive(name, expr)
-          @model.assigns << IR::Assign.new(target: name, expr: expr)
-        end
-
-        def materialize(expr, base)
-          return expr.name if expr.is_a?(IR::Signal)
-
-          target = net(@scope.fresh(base), expr.width)
-          drive(target.name, expr)
-          target.name
-        end
-
-        def register(op)
-          target = @values.fetch(op.results.first.id)
-          ids = op.operands.dup
-          data = value(ids.shift)
-          clock = materialize(value(ids.shift), "#{target.name}_clock")
-          data = mux(value(ids.shift), data, target) if op.name == 'seq.compreg.ce'
-          unsupported(op, 'initial state operand') unless [0, 2].include?(ids.length)
-          kind = op.attributes.key?('isAsync') ? :async : :sync
-          reset = nil
-          low = false
-          reset_value = nil
-          if ids.any?
-            guard, literal = ids.map { |id| value(id) }
-            if literal.is_a?(IR::Literal)
-              reset_value = literal.value
-              inverted = guard.inverted_bit_signal if guard.is_a?(IR::BinaryOp)
-              low = !inverted.nil?
-              reset = materialize(inverted || guard, "#{target.name}_reset")
-            elsif kind == :async
-              unsupported(op, 'asynchronous reset requires a constant value')
-            end
-            data = mux(guard, literal, data)
-          end
-          initial = op.attributes['preset']
-          @model.regs << IR::Reg.new(name: target.name, width: target.width, reset_value: reset_value,
-                                     initial_value: initial && integer(initial, target.width))
-          stmt = IR::SeqAssign.new(target: target.name, expr: data)
-          @model.processes << IR::Process.new(name: target.name, clock: clock, clocked: true,
-                                              reset: reset, reset_kind: kind, reset_active_low: low,
-                                              reset_values: reset ? { target.name => reset_value } : {},
-                                              statements: [stmt])
-        end
-
-        def integer(attr, width = nil)
-          token = attr.split.first
-          n = case token
-              when 'true' then 1
-              when 'false' then 0
-              else Integer(token, 0)
-              end
-          width ? n & ((1 << width) - 1) : n
-        end
-
-        def value(id)
-          return @values[id] if @values.key?(id)
-
-          op = @producers.fetch(id)
-          if @active[id]
-            path = @active.keys.drop_while { |key| key != id }
-            # A mux can hold its previous data. FIRRTL and Verilog folding
-            # also express a one-bit SR latch as (q | set) & !reset. With
-            # stable controls, positive AND/OR feedback is monotone. A
-            # selector or inversion on the cycle breaks that guarantee.
-            hold = false
-            scalar = path.all? { |key| @producers.fetch(key).results.first.width == 1 }
-            gates = []
-            path.each_with_index do |key, index|
-              edge = @producers.fetch(key)
-              case edge.name
-              when 'comb.mux'
-                unsupported(edge, 'combinational cycle through selector') if edge.operands.first == path[(index + 1) % path.size]
-                hold = true
-              when 'comb.and', 'comb.or'
-                unsupported(edge, 'combinational cycle') unless scalar
-                gates << edge.name
-              when 'comb.concat', 'comb.extract', 'hw.wire' then next
-              else unsupported(edge, 'combinational cycle')
-              end
-            end
-            hold ||= gates.include?('comb.and') && gates.include?('comb.or')
-            unsupported(op, 'combinational cycle') unless hold
-
-            return @holds[id] ||= net(@scope.fresh("hold_#{id}"), op.results.first.width)
-          end
-
-          @active[id] = true
-          expr = expression(op)
-          if (feedback = @holds.delete(id))
-            drive(feedback.name, expr)
-            expr = feedback
-          elsif (hint = @hints[op]) && !@scope.reserved?(hint)
-            wire = net(@scope.fresh(hint), expr.width)
-            drive(wire.name, expr)
-            expr = wire
-          end
-          @values[id] = expr
-          @active.delete(id)
-          @values.fetch(id)
-        end
-
-        def mux(condition, yes, no)
-          IR::Mux.new(condition: condition, when_true: yes, when_false: no, width: yes.width)
-        end
-
-        # Graph regions may route two disjoint ranges of one bus through
-        # each other. Following all of a concat's inputs would create a
-        # false cycle. Resolve only the operands touched by this slice.
-        def extract(id, low, width)
-          source = id
-          op = @producers[id]
-          # Flattening inserts named wires between producer and consumer.
-          # Look through aliases only to find a concat, retaining names
-          # when the original bus still needs an ordinary slice.
-          if op&.name == 'hw.wire'
-            visited = {}
-            while op&.name == 'hw.wire'
-              unsupported(op, 'combinational cycle through wire') if visited[id]
-
-              visited[id] = true
-              id = op.operands.first
-              op = @producers[id]
-            end
-          end
-          unless op&.name == 'comb.concat'
-            return IR::Slice.new(base: value(source), range: low..(low + width - 1), width: width)
-          end
-
-          key = [id, low, width]
-          if @slices.key?(key)
-            return @slices[key] || unsupported(op, 'combinational cycle through slice')
-          end
-
-          @slices[key] = nil
-          offset = op.results.first.width
-          parts = op.operands.filter_map do |part|
-            bits = @values[part]&.width || @producers.fetch(part).results.find { |result| result.id == part }.width
-            offset -= bits
-            left = [low - offset, 0].max
-            right = [low + width - offset, bits].min
-            next if left >= right
-
-            left.zero? && right == bits ? value(part) : extract(part, left, right - left)
-          end
-          @slices[key] = parts.one? ? parts.first : IR::Concat.new(parts: parts, width: width)
-        end
-
-        def expression(op)
-          unsupported(op, 'nested regions or multiple results') unless op.regions.zero? && op.results.size == 1
-
-          result = op.results.first
-          width = result.width
-          attrs = op.attributes
-          return array_expression(op) if result.depth.positive?
-          return extract(op.operands.first, integer(attrs.fetch('lowBit')), width) if op.name == 'comb.extract'
-          return firmem_read(op) if op.name == 'seq.firmem.read_port'
-
-          args = op.operands.map { |id| value(id) }
-          case op.name
-          when 'hw.array_get' then read_word(*args)
-          when 'hw.bitcast' then pack_array(args.first, width)
-          when 'hw.constant'
-            IR::Literal.new(value: integer(attrs.fetch('value'), width), width: width)
-          when 'hw.wire'
-            wire = net(@scope.storage_name(op) { "wire_#{result.id}" }, width)
-            drive(wire.name, args.first)
-            wire
-          when 'seq.to_clock', 'seq.from_clock' then args.first
-          when 'seq.const_clock'
-            # firtool folds seq.to_clock of a constant. The resulting clock
-            # is idle at either level, but seq.from_clock can observe its bit.
-            level = CLOCK_LEVELS.fetch(attrs['value']) { unsupported(op, 'unknown constant clock level') }
-            literal(level, 1)
-          when 'seq.clock_inv'
-            inverted = IR::UnaryOp.new(op: :'~', operand: args.first, width: 1)
-            name = materialize(inverted, "inverted_clock_#{result.id}")
-            IR::Signal.new(name: name, width: 1)
-          when 'comb.mux' then mux(*args)
-          when 'comb.concat' then IR::Concat.new(parts: args, width: width)
-          when 'comb.replicate'
-            IR::Concat.new(parts: Array.new(width / args.first.width, args.first), width: width)
-          when 'comb.parity' then IR::UnaryOp.new(op: :reduce_xor, operand: args.first, width: 1)
-          when 'comb.icmp'
-            pred = PREDICATES[integer(attrs.fetch('predicate'))]
-            unsupported(op, 'unknown comparison predicate') unless pred
-            IR::BinaryOp.new(op: pred, left: args.first, right: args.last, width: 1)
-          when *BINARY.keys
-            args.reduce { |a, b| IR::BinaryOp.new(op: BINARY.fetch(op.name), left: a, right: b, width: width) }
-          else unsupported(op)
+        def expression(kind, fields)
+          width, x, y, z = fields
+          case kind
+          when 'signal' then IR::Signal.new(name: x, width: width)
+          when 'literal' then IR::Literal.new(value: Integer(x, 10), width: width)
+          when 'unary' then IR::UnaryOp.new(op: x.to_sym, operand: @exprs.fetch(y), width: width)
+          when 'binary'
+            IR::BinaryOp.new(op: x.to_sym, left: @exprs.fetch(y), right: @exprs.fetch(z), width: width)
+          when 'mux'
+            IR::Mux.new(condition: @exprs.fetch(x), when_true: @exprs.fetch(y), when_false: @exprs.fetch(z), width: width)
+          when 'slice' then IR::Slice.new(base: @exprs.fetch(x), range: y..(y + width - 1), width: width)
+          when 'concat' then IR::Concat.new(parts: x.map { |part| @exprs.fetch(part) }, width: width)
+          when 'resize' then IR::Resize.new(expr: @exprs.fetch(x), width: width)
+          when 'memory_read' then IR::MemoryRead.new(memory: x, addr: @exprs.fetch(y), width: width)
+          else raise Unsupported, "Unknown native projection #{kind}"
           end
         end
       end

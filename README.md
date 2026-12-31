@@ -67,15 +67,17 @@ start in `packages/circt-rb` and skip the clone commands.
 ```sh
 git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
-git -C circt-host checkout --detach 56338f1c8740533c36076aaaa07887a46ab68bad
+git -C circt-host checkout --detach 8ab866c8f4723fa79532cec0a9a7f69625e78d3a
 git clone https://github.com/circtio/circt-runtime.git
+git -C circt-runtime checkout --detach 173071bb2db074ad3d11370dc509049cd7c57894
 cd circt-rb
 bundle install
 bundle exec circt --help
 ruby test/packages.rb
 ```
 
-The host revision matches CI and supplies the headers for FIRRTL metadata.
+The pinned host supplies the Rust compiler and its C API. The source gem
+includes the locked Rust sources and builds them on the first compilation.
 The Gemfile resolves every SDK gem from `gems/`. The test builds the gems
 in strict mode, verifies their installed files and runs each entry point,
 the CLI and the reference interpreter in fresh Ruby processes. Run it with
@@ -85,10 +87,27 @@ plain `ruby` after installing the bundle. It needs no CIRCT or Rust toolchain.
 
 Install the shared-library distribution of
 [firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
-and put its `bin` on PATH. The typed host needs its C API headers and
-libraries and a C++17 compiler. On Linux, include the distribution's `lib`
-directory in `LD_LIBRARY_PATH` if your loader needs it. The full workspace
-also provides `bundle exec rake deps:circt` from its root.
+and put its `bin` on PATH. Set `CIRCT_ROOT` to the unpacked prefix. The full
+workspace also provides `bundle exec rake deps:circt` from its root. Install
+stable Rust and Cargo for source builds. The RTL backends also use a C++17
+compiler. On Apple Silicon, install Rosetta and run
+`rustup target add x86_64-apple-darwin`. The client library stays native,
+and the isolated workers use the Intel CIRCT distribution.
+
+A local platform gem can bundle the library and its three worker programs.
+It still needs the pinned CIRCT installation. These commands build and
+test a package for the current machine without uploading it.
+
+```sh
+bin=$(ruby -Igems/circt-core/lib -rcirct/core -e 'print CIRCT::NativeCore.bin_dir')
+ruby tools/package_core.rb "$bin" pkg
+ruby test/prebuilt.rb pkg/circt-core-*.gem
+```
+
+Set `CIRCT_HOST_BIN` to an existing directory with all four binaries to
+use your own build. Without this override, Ruby checks a platform gem's
+manifest or caches the locked source build. The interpreter runs in IRB
+without loading the compiler library.
 
 In this checkout the Verilator backend requires
 [Verilator 5.048](https://github.com/verilator/verilator/releases/tag/v5.048).
@@ -125,8 +144,9 @@ empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
 
 ## Inspect or supply FIRRTL
 
-In the SDK source checkout, Ruby elaboration emits the complete FIRRTL
-circuit. CIRCT lowers the circuit into verified HW, Comb and Seq MLIR.
+Ruby elaborates the hierarchy and passes hardware operations to the shared
+compiler. Rust emits the annotated FIRRTL circuit and a worker runs the
+CIRCT passes that produce verified HW, Comb and Seq MLIR.
 These APIs arrived after the published `0.1.0.pre.1` release.
 
 ```ruby
