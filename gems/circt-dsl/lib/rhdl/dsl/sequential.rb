@@ -233,6 +233,10 @@ module RHDL
 
       # Evaluator with case_of support
       class SequentialEvaluator < Behavior::BehaviorEvaluator
+        def evaluate(&block)
+          super(clocked: true, &block)
+        end
+
         # Clocked mux and if_else use the true arm's width. Changing it
         # would move adjacent bits in a concatenation before register writeback.
         def mux(condition, when_true, when_false)

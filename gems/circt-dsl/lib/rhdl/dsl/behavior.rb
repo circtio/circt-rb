@@ -461,6 +461,7 @@ module RHDL
         end
 
         def otherwise(value)
+          value = BehaviorLiteral.new(value) if BehaviorEvaluator.clocked_literal?(value)
           @width = [Branching.width(@when_true_expr), Branching.width(value)].max
           @when_false_expr = arm(value)
           self
@@ -624,7 +625,9 @@ module RHDL
         # The <= operator for assignments
         def <=(expr)
           origin = @context.source_origin if @context&.synthesis?
-          expr = BehaviorLiteral.new(expr, width: @width) if expr.is_a?(Integer) && expr.negative?
+          if expr.is_a?(Integer) && expr.negative?
+            expr = BehaviorLiteral.new(expr, width: BehaviorEvaluator.clocked_literal?(expr) ? nil : @width)
+          end
           assignment = BehaviorAssignment.new(self, expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr), origin)
           @context&.record_assignment(assignment)
           assignment
@@ -780,8 +783,24 @@ module RHDL
         end
         private :capture_branch, :write_branch
 
-        def evaluate(&block)
+        # Operator chains such as (a + b).when_true(sel).otherwise(-1)
+        # have no reference to their evaluator. Scope the old clocked
+        # literal rule to this block, including nested elaboration.
+        def self.literal_scope
+          Object.const_defined?(:Thread) ? Thread.current : (@worker_scope ||= {})
+        end
+
+        def self.clocked_literal?(value)
+          value.is_a?(Integer) && value.negative? && literal_scope[:rhdl_clocked_literals]
+        end
+
+        def evaluate(clocked: false, &block)
+          scope = BehaviorEvaluator.literal_scope
+          previous = scope[:rhdl_clocked_literals]
+          scope[:rhdl_clocked_literals] = clocked
           instance_eval(&block)
+        ensure
+          scope[:rhdl_clocked_literals] = previous
         end
 
         # Helper for conditional expressions
