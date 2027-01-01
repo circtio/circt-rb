@@ -91,7 +91,7 @@ start in `packages/circt-rb` and skip the clone commands.
 ```sh
 git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
-git -C circt-host checkout --detach 06a4714101fae26d115e00d7d176616720964d5a
+git -C circt-host checkout --detach aaea254f4fb6749b97d403c187884e26dc61b257
 git clone https://github.com/circtio/circt-runtime.git
 git -C circt-runtime checkout --detach 173071bb2db074ad3d11370dc509049cd7c57894
 cd circt-rb

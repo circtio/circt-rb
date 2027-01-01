@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: 06a4714101fae26d115e00d7d176616720964d5a
+          ref: aaea254f4fb6749b97d403c187884e26dc61b257
           path: circt-host
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: 06a4714101fae26d115e00d7d176616720964d5a
+          ref: aaea254f4fb6749b97d403c187884e26dc61b257
           path: circt-host
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
@@ -90,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           ruby test/native_build.rb
-          bin=$(ruby -Igems/circt-core/lib -rcirct/core -e 'print CIRCT::NativeCore.bin_dir')
+          bin=$(ruby -Igems/circt-support/lib -Igems/circt-core/lib -rcirct/core -e 'print CIRCT::NativeCore.bin_dir')
           test -f "$bin/circt-worker"
           file "$bin"/*
           if [[ "$(uname -m)" == arm64 ]]; then
