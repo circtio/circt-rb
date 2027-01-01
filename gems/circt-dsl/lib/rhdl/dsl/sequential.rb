@@ -73,6 +73,11 @@ module RHDL
       class BehaviorCase < Behavior::BehaviorCaseSelect
         alias default_case default_val
 
+        def self.result_width(cases)
+          first = cases.values.first
+          first.is_a?(Behavior::BehaviorExpr) ? first.width : 8
+        end
+
         def initialize(selector, cases, default_case: nil, width: 8)
           choices = {}
           cases.each do |keys, value|
@@ -228,6 +233,20 @@ module RHDL
 
       # Evaluator with case_of support
       class SequentialEvaluator < Behavior::BehaviorEvaluator
+        # Clocked mux and if_else use the true arm's width. Changing it
+        # would move adjacent bits in a concatenation before register writeback.
+        def mux(condition, when_true, when_false)
+          high = when_true.is_a?(Behavior::BehaviorExpr) ? when_true : Behavior::BehaviorLiteral.new(when_true)
+          low = when_false.is_a?(Behavior::BehaviorExpr) ? when_false : Behavior::BehaviorLiteral.new(when_false)
+          Behavior::BehaviorConditional.new(condition, when_true: high, when_false: low, width: high.width)
+        end
+
+        # Both clocked case helpers use the first choice, or eight bits
+        # when the choice is a plain integer. case_expr keeps its explicit width.
+        def case_select(selector, cases, default: 0)
+          Behavior::BehaviorCaseSelect.new(selector, cases, default_val: default, width: BehaviorCase.result_width(cases))
+        end
+
         # Case expression helper
         # @example
         #   result <= case_of(op,
@@ -239,11 +258,7 @@ module RHDL
           default_val = cases_hash[:default]
           cases_hash = cases_hash.except(:default)
 
-          # Determine width from first case value
-          first_val = cases_hash.values.first
-          width = first_val.is_a?(Behavior::BehaviorExpr) ? first_val.width : 8
-
-          BehaviorCase.new(selector, cases_hash, default_case: default_val, width: width)
+          BehaviorCase.new(selector, cases_hash, default_case: default_val, width: BehaviorCase.result_width(cases_hash))
         end
 
         # If-chain helper for complex conditionals
