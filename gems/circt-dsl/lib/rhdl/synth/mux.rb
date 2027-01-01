@@ -4,13 +4,26 @@ module RHDL
   module Synth
     # Synthesis mux (conditional)
     class Mux < Expr
-      attr_reader :condition, :when_true, :when_false
+      attr_reader :condition, :when_false
 
       def initialize(condition, when_true, when_false, width)
         @condition = condition
         @when_true = when_true
         @when_false = when_false
         super(width)
+      end
+
+      # Preserve the existing arm reader while allowing a nested conditional.
+      def when_true(condition = nil)
+        return @when_true if condition.nil?
+
+        super
+      end
+
+      def otherwise(value)
+        @when_false = wrap(value)
+        @width = [@when_true.width, @when_false.width].max
+        self
       end
 
       def to_ir(cache = nil)

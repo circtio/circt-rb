@@ -100,12 +100,8 @@ module RHDL
             end
           when BehaviorCaseSelect
             selector_val = compute_value(expr.selector)
-            branch = expr.cases[selector_val]
-            unless branch
-              match = expr.cases.find { |key, _| key.is_a?(Array) && key.include?(selector_val) }
-              branch = match && match.last
-            end
-            mask_value(compute_value(branch || expr.default_val), expr.width)
+            branch = expr.cases.fetch(selector_val, expr.default_val)
+            mask_value(compute_value(branch), expr.width)
           when BehaviorMemoryRead
             # For simulation, need component reference with memory arrays
             if @component && @component.respond_to?(:mem_read)

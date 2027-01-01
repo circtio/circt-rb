@@ -43,6 +43,10 @@ module RHDL
         ValueProxy.create(compute(:*, other), @width + operand_width(other), @context)
       end
 
+      def when_true(condition)
+        ConditionalProxy.new(self, condition, @context)
+      end
+
       private
 
       def operand_width(other)
@@ -217,6 +221,21 @@ module RHDL
         else
           other.respond_to?(:value) ? other.value : other.to_i
         end
+      end
+    end
+
+    # A conditional is a value even without an explicit fallback. Keep it
+    # outside the temporary pool because otherwise can still widen it.
+    class ConditionalProxy < ValueProxy
+      def initialize(signal, condition, context)
+        @selected = resolve(condition) != 0
+        super(@selected ? signal.value : 0, signal.width, context)
+      end
+
+      def otherwise(value)
+        @width = [@width, operand_width(value)].max
+        @value = resolve(value) & MaskCache.mask(@width) unless @selected
+        self
       end
     end
   end

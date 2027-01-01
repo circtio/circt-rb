@@ -143,6 +143,16 @@ module RHDL
         Replicate.new(self, times, @width * times)
       end
 
+      def coerce(other)
+        raise TypeError, "Expected an integer operand, got #{other.class}" unless other.is_a?(Integer)
+
+        [wrap(other), self]
+      end
+
+      def when_true(condition)
+        Mux.new(wrap(condition), self, Literal.new(0, width), width)
+      end
+
       protected
 
       def wrap(other)

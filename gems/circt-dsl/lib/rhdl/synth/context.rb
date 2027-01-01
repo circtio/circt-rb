@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
+require 'rhdl/dsl/branching'
+
 module RHDL
   module Synth
     # Context for evaluating behavior blocks in synthesis mode
     # Generates IR expressions instead of computing values
     class Context
+      include RHDL::DSL::Branching
       attr_reader :assignments, :locals
 
       # @param component_class [Class] The component class
@@ -15,6 +18,7 @@ module RHDL
         @origins = {}
         @locals = []
         @port_widths = {}
+        @port_directions = {}
         @vec_defs = {}
         @parameters = parameters
 
@@ -31,6 +35,7 @@ module RHDL
         ports = component_class.resolved_port_defs(@resolved_params)
         ports.each do |p|
           @port_widths[p[:name]] = resolve_width.call(p[:width])
+          @port_directions[p[:name]] = p[:direction]
         end
         component_class._signal_defs.each do |s|
           @port_widths[s[:name]] = resolve_width.call(s[:width])
@@ -181,6 +186,24 @@ module RHDL
         @port_widths[name] || 1
       end
 
+      def input_val(name)
+        key = name.to_sym
+        return 0 unless @port_directions[key] == :in
+
+        SignalProxy.new(key, port_width(key))
+      end
+
+      def output_set(name, value)
+        key = name.to_sym
+        return unless @port_directions[key] == :out
+
+        record_assignment(key, port_width(key), wrap_expr(value))
+      end
+
+      def each_bit(signal)
+        signal.width.times { |i| yield signal[i], i }
+      end
+
       # Reduction OR - any bit set
       def reduce_or(signal)
         wrapped = wrap_expr(signal)
@@ -244,6 +267,22 @@ module RHDL
       end
 
       private
+
+      def capture_branch(&block)
+        outer = @assignments
+        @assignments = []
+        instance_eval(&block)
+        @assignments.to_h { |assignment| [assignment[:target], assignment[:expr]] }
+      ensure
+        @assignments = outer
+      end
+
+      def write_branch(name)
+        width = @port_widths.fetch(name)
+        # record_assignment captured the source line inside each arm. Keep
+        # that origin instead of replacing it with the branch builder's site.
+        @assignments << { target: name, width: width, expr: yield(width) }
+      end
 
       def wrap_expr(expr)
         case expr

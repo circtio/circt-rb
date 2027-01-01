@@ -46,6 +46,7 @@ require 'rhdl/support/concern'
 require 'set'
 
 require 'rhdl/dsl/bit_range'
+require 'rhdl/dsl/branching'
 require 'rhdl/dsl/signed'
 
 module RHDL
@@ -189,6 +190,12 @@ module RHDL
         # Replication
         def replicate(times)
           BehaviorReplicate.new(self, times, width: @width * times)
+        end
+
+        def coerce(other)
+          raise TypeError, "Expected an integer operand, got #{other.class}" unless other.is_a?(Integer)
+
+          [wrap(other), self]
         end
 
         # Conditional (ternary) - enables mux-like expressions
@@ -475,8 +482,12 @@ module RHDL
 
         def initialize(selector, cases, default_val: nil, width: 8)
           @selector = selector.is_a?(BehaviorExpr) ? selector : BehaviorLiteral.new(selector)
-          @cases = cases.transform_values do |v|
-            v.is_a?(BehaviorExpr) ? v : BehaviorLiteral.new(v, width: width)
+          # A grouped label can overlap a later scalar. Preserve the first
+          # matching branch, as in the mux chain used for compilation.
+          @cases = {}
+          cases.each do |labels, value|
+            expr = value.is_a?(BehaviorExpr) ? value : BehaviorLiteral.new(value, width: width)
+            Array(labels).each { |key| @cases[key] ||= expr }
           end
           @default_val = if default_val
             default_val.is_a?(BehaviorExpr) ? default_val : BehaviorLiteral.new(default_val, width: width)
@@ -558,170 +569,12 @@ module RHDL
         end
       end
 
-      # Case statement builder for behavior blocks
-      class BehaviorCaseBuilder
-        attr_reader :selector, :branches, :default_branch
-
-        def initialize(selector, context)
-          @selector = selector
-          @context = context
-          @branches = {}   # { value => { output_name => expr } }
-          @default_branch = {}
-        end
-
-        # Define a case branch
-        def when(value, &block)
-          @current_branch = {}
-          branch_context = BehaviorCaseBranchContext.new(@context, @current_branch)
-          branch_context.instance_eval(&block)
-          @branches[value] = @current_branch
-          self
-        end
-
-        # Define the default branch
-        def default(&block)
-          @default_branch = {}
-          branch_context = BehaviorCaseBranchContext.new(@context, @default_branch)
-          branch_context.instance_eval(&block)
-          self
-        end
-
-        # Build case expressions for each output
-        def build_assignments
-          # Collect all outputs that are assigned in any branch
-          all_outputs = Set.new
-          @branches.each_value { |b| all_outputs.merge(b.keys) }
-          all_outputs.merge(@default_branch.keys)
-
-          # For each output, build a case expression
-          all_outputs.map do |output_name|
-            cases = @branches.transform_values { |b| b[output_name] }
-                             .reject { |_, v| v.nil? }
-            default = @default_branch[output_name]
-
-            # Find output width
-            output_proxy = @context.proxies[output_name]
-            width = output_proxy&.width || 8
-
-            expr = BehaviorCaseSelect.new(@selector, cases, default_val: default, width: width)
-            BehaviorAssignment.new(output_proxy, expr)
-          end
-        end
-      end
-
       # Keep the input width until after the reduction. Its result is always one bit.
       module Reductions
         %i[reduce_and reduce_or reduce_xor].each do |op|
           define_method(op) do |signal|
             operand = signal.is_a?(BehaviorExpr) ? signal : BehaviorLiteral.new(signal)
             BehaviorUnaryOp.new(op, operand, width: 1)
-          end
-        end
-      end
-
-      # Context for inside a case branch
-      class BehaviorCaseBranchContext
-        include Reductions
-
-        def initialize(parent_context, assignments)
-          @parent_context = parent_context
-          @assignments = assignments
-          @proxies = parent_context.proxies
-        end
-
-        def method_missing(name, *args)
-          if @proxies.key?(name)
-            CaseBranchProxy.new(name, @assignments, @proxies[name])
-          else
-            super
-          end
-        end
-
-        def respond_to_missing?(name, include_private = false)
-          @proxies.key?(name) || super
-        end
-
-        def lit(value, width:)
-          BehaviorLiteral.new(value & ((1 << width) - 1), width: width)
-        end
-
-        # Simple if-else for single expression
-        def if_else(condition, then_expr, else_expr)
-          cond = condition.is_a?(BehaviorExpr) ? condition : BehaviorLiteral.new(condition)
-          then_val = then_expr.is_a?(BehaviorExpr) ? then_expr : BehaviorLiteral.new(then_expr)
-          else_val = else_expr.is_a?(BehaviorExpr) ? else_expr : BehaviorLiteral.new(else_expr)
-          BehaviorConditional.new(cond, when_true: then_val, when_false: else_val)
-        end
-
-        # Mux helper
-        def mux(condition, when_true, when_false)
-          if_else(condition, when_true, when_false)
-        end
-      end
-
-      # Proxy for output in case branch that captures assignment
-      class CaseBranchProxy < BehaviorSignalRef
-        def initialize(name, assignments, original_proxy)
-          super(name, width: original_proxy.width)
-          @assignments = assignments
-          @original_proxy = original_proxy
-        end
-
-        def <=(expr)
-          wrapped = expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr)
-          @assignments[@name] = wrapped
-        end
-      end
-
-      # If-elsif-else chain builder
-      class BehaviorIfChain
-        def initialize(context)
-          @context = context
-          @branches = []  # [ [condition, assignments], ... ]
-          @else_branch = nil
-        end
-
-        def when_cond(condition, &block)
-          assignments = {}
-          branch_context = BehaviorCaseBranchContext.new(@context, assignments)
-          branch_context.instance_eval(&block)
-          cond = condition.is_a?(BehaviorExpr) ? condition : BehaviorLiteral.new(condition)
-          @branches << [cond, assignments]
-          self
-        end
-
-        def else_do(&block)
-          @else_branch = {}
-          branch_context = BehaviorCaseBranchContext.new(@context, @else_branch)
-          branch_context.instance_eval(&block)
-          self
-        end
-
-        # Build nested mux assignments for each output
-        def build_assignments
-          all_outputs = Set.new
-          @branches.each { |_, assigns| all_outputs.merge(assigns.keys) }
-          all_outputs.merge(@else_branch&.keys || [])
-
-          all_outputs.map do |output_name|
-            output_proxy = @context.proxies[output_name]
-            width = output_proxy&.width || 8
-
-            # Build nested mux from bottom up
-            result = @else_branch&.dig(output_name) || BehaviorLiteral.new(0, width: width)
-
-            @branches.reverse.each do |cond, assigns|
-              if assigns[output_name]
-                result = BehaviorConditional.new(
-                  cond,
-                  when_true: assigns[output_name],
-                  when_false: result,
-                  width: width
-                )
-              end
-            end
-
-            BehaviorAssignment.new(output_proxy, result)
           end
         end
       end
@@ -791,6 +644,17 @@ module RHDL
           @assignments << assignment
         end
 
+        def capture_branch
+          outer = @assignments
+          @assignments = []
+          yield
+          values = {}
+          @assignments.each { |assignment| values[assignment.target.name] = assignment.expr }
+          values
+        ensure
+          @assignments = outer
+        end
+
         def record_local(local_var)
           @locals << local_var
         end
@@ -850,25 +714,15 @@ module RHDL
         end
       end
 
-      # Wrapper to provide proxies access to case builders
-      class ContextWrapper
-        attr_reader :proxies
-
-        def initialize(context, proxies)
-          @context = context
-          @proxies = proxies
-        end
-      end
-
       # Evaluator that provides the DSL context for behavior blocks
       class BehaviorEvaluator
         include Reductions
+        include Branching
 
         def initialize(context, proxies, readers: nil)
           @context = context
           @proxies = proxies
           @locals = {}
-          @context_wrapper = ContextWrapper.new(context, proxies)
 
           if readers
             extend(readers)
@@ -878,6 +732,16 @@ module RHDL
             end
           end
         end
+
+        def capture_branch(&block)
+          @context.capture_branch { instance_eval(&block) }
+        end
+
+        def write_branch(name)
+          target = @proxies.fetch(name)
+          target <= yield(target.width)
+        end
+        private :capture_branch, :write_branch
 
         def evaluate(&block)
           instance_eval(&block)
@@ -889,6 +753,24 @@ module RHDL
           true_expr = when_true.is_a?(BehaviorExpr) ? when_true : BehaviorLiteral.new(when_true)
           false_expr = when_false.is_a?(BehaviorExpr) ? when_false : BehaviorLiteral.new(when_false)
           BehaviorConditional.new(cond, when_true: true_expr, when_false: false_expr)
+        end
+
+        def port_width(name)
+          @proxies[name.to_sym]&.width || 1
+        end
+
+        def input_val(name)
+          value = @proxies[name.to_sym]
+          value && !value.is_a?(BehaviorOutputProxy) ? value : 0
+        end
+
+        def output_set(name, value)
+          target = @proxies[name.to_sym]
+          target <= value if target.is_a?(BehaviorOutputProxy)
+        end
+
+        def each_bit(signal)
+          signal.width.times { |i| yield signal[i], i }
         end
 
         def param(name)
@@ -923,31 +805,9 @@ module RHDL
           local_var
         end
 
-        # Case statement with multiple outputs
-        def case_of(selector, &block)
-          builder = BehaviorCaseBuilder.new(selector, @context_wrapper)
-          builder.instance_eval(&block)
-
-          # Record all case assignments
-          builder.build_assignments.each do |assignment|
-            @context.record_assignment(assignment)
-          end
-        end
-
         # Case expression for a single selected value
         def case_expr(selector, cases, default: nil, width:)
           BehaviorCaseSelect.new(selector, cases, default_val: default, width: width)
-        end
-
-        # If-elsif-else chain with multiple outputs
-        def if_chain(&block)
-          builder = BehaviorIfChain.new(@context_wrapper)
-          builder.instance_eval(&block)
-
-          # Record all if-chain assignments
-          builder.build_assignments.each do |assignment|
-            @context.record_assignment(assignment)
-          end
         end
 
         # Simple if-else for single expression

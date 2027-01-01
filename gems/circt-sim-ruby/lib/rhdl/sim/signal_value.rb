@@ -31,6 +31,14 @@ module RHDL
         @value.is_a?(Integer) ? @value : 0
       end
 
+      # input_val returns a SignalValue, including inside each_bit loops
+      # where the other operand can be an ordinary Ruby integer.
+      def coerce(other)
+        raise TypeError, "Expected an integer operand, got #{other.class}" unless other.is_a?(Integer)
+
+        [other, to_i]
+      end
+
       def to_s
         return "X" * @width if @value == X
         return "Z" * @width if @value == Z

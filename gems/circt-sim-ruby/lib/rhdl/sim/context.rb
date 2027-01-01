@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require_relative 'value_proxy'
+require 'rhdl/dsl/branching'
 
 module RHDL
   module Sim
     # Context for evaluating behavior blocks in simulation mode
     class BehaviorContext
+      include RHDL::DSL::Branching
       attr_reader :proxy_pool
 
       def initialize(component)
@@ -58,7 +60,10 @@ module RHDL
       end
 
       def assigned_value(wire)
-        @assignments.fetch(wire) { wire.get }
+        @assignments.fetch(wire) do
+          @outer_assignments&.reverse_each { |outer| return outer[wire] if outer.key?(wire) }
+          wire.get
+        end
       end
 
       # Access component instance variables (e.g., @width, @input_count)
@@ -263,6 +268,19 @@ module RHDL
       end
 
       private
+
+      def capture_branch(&block)
+        (@outer_assignments ||= []) << @assignments
+        @assignments = Sim.identity_hash
+        instance_eval(&block)
+        @assignments
+      ensure
+        @assignments = @outer_assignments.pop
+      end
+
+      def write_branch(wire)
+        record_assignment(wire, resolve_value(yield(wire.width)))
+      end
 
       def resolve_value(sig)
         case sig
