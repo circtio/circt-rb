@@ -27,6 +27,7 @@ rescue CIRCT::FrontendError => error
   raise unless error.message.include?('circt/import')
 end
 
+require_relative 'compiler_frontends'
 require 'circt/import'
 report = CIRCT::Import.from_mlir(compiled.bytecode, top: 'tiny', strict: true)
 raise 'Typed import failed' unless report.success? && report.modules.map(&:name) == ['tiny']

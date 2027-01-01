@@ -1,0 +1,38 @@
+# frozen_string_literal: true
+
+# The native compiler and Ruby frontend work together even when a consumer
+# has no reference simulator installed. Exercise both public Ruby APIs.
+require 'circt/dsl'
+
+class LegacyXor < CIRCT::Component
+  parameter :bits, default: 8
+  input :a, width: :bits
+  input :b, width: :bits
+  output :y, width: :bits
+  behavior { y <= a ^ b }
+end
+
+class TypedXor < CIRCT::TypedRawComponent
+  parameter :bits, default: 8
+  input :a, uint(:bits)
+  input :b, uint(:bits)
+  output :y, uint(:bits)
+  behavior { y <= a ^ b }
+end
+
+if ARGV.include?('--isolated')
+  abort 'Ruby simulator installed' unless Gem::Specification.find_all_by_name('circt-sim-ruby').empty?
+  abort 'DSL loaded a compiler at declaration' if defined?(CIRCT::Compiler)
+end
+
+[LegacyXor, TypedXor].each do |generator|
+  direct = generator.to_circt_design(parameters: {bits: 5}, fresh: true)
+  design = CIRCT.compile(generator, frontend: :ruby, parameters: {bits: 5}, fresh: true)
+  raise "Wrong ports for #{generator}" unless design.interface.map(&:width) == [5, 5, 5]
+  raise "Wrong hardware for #{generator}" unless design.operations.map(&:name).include?('comb.xor')
+  raise "Compiler disagreed with #{generator}" unless direct.bytecode == design.bytecode
+end
+
+abort 'Compiled through the Ruby interpreter' if defined?(CIRCT::Typed::Frame) || defined?(CIRCT::Sim::Simulator)
+abort 'Activated the Ruby simulator' if Gem.loaded_specs.key?('circt-sim-ruby')
+puts 'Compiled both Ruby syntaxes without the Ruby simulator.'

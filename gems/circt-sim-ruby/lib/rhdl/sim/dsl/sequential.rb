@@ -4,6 +4,10 @@ module RHDL
   module DSL
     module Sequential
       class SequentialContext
+        def registers
+          @registers ||= {}
+        end
+
         def compute_custom_value(expr)
           return super unless expr.is_a?(BehaviorIfChain)
 

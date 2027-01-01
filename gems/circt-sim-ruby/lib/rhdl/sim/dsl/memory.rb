@@ -66,12 +66,17 @@ module RHDL
       end
 
       # Memory-only components sample and commit in the same two phases as
-      # registers. Mixed components share the Sequential DSL's clock edges.
+      # registers. If the memory mixin was included after a sequential
+      # declaration, let the register scheduler sample their shared edges.
       def sample_inputs
+        return super if is_a?(Sequential::Registers)
+
         sample_memory_ports(sample_clock_edges(memory_clocks))
       end
 
       def update_outputs
+        return super if is_a?(Sequential::Registers)
+
         commit_memory_ports
       end
 
@@ -109,6 +114,8 @@ module RHDL
       # Decode addresses and enables before sampling. Settle asynchronous
       # outputs again after all registers and memory ports have committed.
       def propagate
+        return super if is_a?(Sequential::Registers)
+
         return propagate_subcomponents if (@local_dependency_graph && !@subcomponents.empty?) ||
                                           self.class.behavior_defined?
 

@@ -13,12 +13,14 @@ end
 abort 'Found a CPU board before installing examples' unless Gem::Specification.find_all_by_name('circt-cpu8').empty?
 
 entries = {
+  'circt/support' => 'CIRCT::VERSION',
   'circt/core' => 'CIRCT::Compiler',
   'circt/import' => 'CIRCT::Import',
   'circt/raise' => 'CIRCT::Raise',
   'circt/synth' => 'CIRCT::Synth',
   'circt/dsl' => 'CIRCT::Component',
   'circt/components' => 'CIRCT::HDL::HalfAdder',
+  'circt/sim/ruby' => 'CIRCT::Sim::Simulator',
   'circt/sim' => 'CIRCT::Session',
   'circt/sim/rust' => 'CIRCT::Sim::Native::IR::Simulator',
   'circt/sim/verilator' => 'CIRCT::Sim::Native::Verilog::Verilator::Runtime',
@@ -67,10 +69,13 @@ entries.each do |entry, constant|
       require 'rhdl/codegen/source/component_tree'
       abort 'Core pulled in the Ruby interpreter' if defined?(RHDL::Sim::Component)
       abort 'Missing host sources' unless CIRCT::Host::SOURCES.all? { |file| File.file?(file) && !File.symlink?(file) }
-    elsif entry == 'circt/dsl'
-      # Loading the normal DSL in an interactive Ruby process must keep
-      # Fiddle lazy until the caller actually requests compilation.
-      abort 'DSL loaded the foreign-function interface' if defined?(Fiddle)
+    elsif %w[circt/support circt/dsl circt/components circt/sim/ruby].include?(entry)
+      abort "#{entry} pulled in a compiler" if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen) || defined?(Fiddle)
+      abort "#{entry} installed a compiler" if declared.include?('circt-core')
+      unless entry == 'circt/sim/ruby'
+        abort "#{entry} pulled in the interpreter" if defined?(CIRCT::Sim::Simulator) || defined?(CIRCT::Typed::Frame)
+        abort "#{entry} installed the interpreter" if declared.include?('circt-sim-ruby')
+      end
     elsif entry == 'circt/sim'
       require 'fiddle'
       version = Gem.loaded_specs.fetch('fiddle').version.to_s
@@ -88,6 +93,7 @@ entries.each do |entry, constant|
     elsif entry == 'circt'
       require 'rhdl'
       require 'rhdl/cli'
+      abort 'Missing Ruby interpreter' unless defined?(CIRCT::Typed::Frame) && defined?(CIRCT::Sim::Simulator)
       abort 'Incompatible legacy require' unless CIRCT::HDL.equal?(RHDL::HDL)
     end
   RUBY
@@ -95,8 +101,8 @@ entries.each do |entry, constant|
 end
 
 # Run the same truth table in a normal installed session and a minimal
-# interpreter with only the two selected lib directories on the load path.
-paths = %w[circt-core circt-dsl].map do |name|
+# interpreter with only the three pure Ruby lib directories on the load path.
+paths = %w[circt-support circt-dsl circt-sim-ruby].map do |name|
   File.join(Gem::Specification.find_by_name(name, '= 0.2.0.pre.1').full_gem_path, 'lib')
 end
 reference = <<~'RUBY'

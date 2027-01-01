@@ -1,23 +1,19 @@
 # frozen_string_literal: true
 
-# A standalone checkout can run the reference interpreter without the
-# sibling native project or even the Ruby compiler and loader entry points.
-require 'fileutils'
+# This test runs even from a standalone SDK checkout, without its native
+# sibling projects. Build and install the pure Ruby gems one at a time.
 require 'open3'
 require 'rbconfig'
-require 'tmpdir'
+require_relative 'consumer'
 
-program = <<~'RUBY'
-  # Some IRB releases load Fiddle before evaluating the first line.
-  fiddle_loaded = defined?(Fiddle)
+declarations = <<~'RUBY'
   require 'circt/dsl'
+
   class Inverter < CIRCT::Component
     input :a
     output :y
     behavior { y <= ~a }
   end
-  dut = Inverter.new('inv')
-  result = [0, 1].map { |bit| dut.set_input(:a, bit); dut.propagate; dut.get_output(:y) }
   class Accumulator < CIRCT::TypedComponent
     input :data, uint(8)
     output :q, uint
@@ -27,42 +23,78 @@ program = <<~'RUBY'
       q <= state
     end
   end
+RUBY
+
+frontend = declarations + <<~'RUBY'
+  abort 'Frontend did not elaborate' unless Accumulator.elaborate.ports.key?(:q)
+  abort 'Frontend loaded the interpreter' if defined?(CIRCT::Typed::Frame) || defined?(CIRCT::Sim::Simulator)
+  abort 'Frontend loaded the compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen)
+  [Inverter, Accumulator].each do |component|
+    {new: 'circt-sim-ruby', to_circt_design: 'circt-core'}.each do |method, gem|
+      begin
+        component.public_send(method)
+        abort "Ran #{method} without installing #{gem}"
+      rescue LoadError => error
+        raise unless error.message.include?(gem)
+      end
+    end
+  end
+RUBY
+
+program = <<~'RUBY'
+  # IRB itself may have loaded Fiddle before evaluating the first line.
+  fiddle_loaded = defined?(Fiddle)
+  require 'circt/sim/ruby'
+RUBY
+program += declarations + <<~'RUBY'
+  dut = Inverter.new('inv')
+  result = [0, 1].map { |bit| dut.set_input(:a, bit); dut.propagate; dut.get_output(:y) }
+  raise 'Incorrect truth table' unless result == [1, 0]
   typed = Accumulator.new
   typed.reset.poke(:data, 130).step(cycles: 2).expect(:q, 4)
-  abort 'reference loaded Fiddle' if defined?(Fiddle) && !fiddle_loaded
-  if ENV['RHDL_MINIMAL_RUNTIME'] == '1' && (defined?(CIRCT::Compiler) || defined?(RHDL::Codegen::CIRCT::NativeCore))
-    abort 'reference loaded a compiler'
-  end
+  abort 'Reference loaded Fiddle' if defined?(Fiddle) && !fiddle_loaded
+  abort 'Reference loaded a compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen) || defined?(RHDL::Synth)
+  abort 'Reference loaded a compiled simulator' if defined?(CIRCT::Session)
   puts "CIRCT reference #{result.inspect}"
 RUBY
 
-Dir.mktmpdir('circt-reference') do |dir|
-  paths = %w[circt-core circt-dsl].map do |name|
-    lib = File.expand_path("../gems/#{name}/lib", __dir__)
-    dest = File.join(dir, name, 'lib')
-    Dir.glob('**/*.rb', base: lib).each do |file|
-      target = File.join(dest, file)
-      FileUtils.mkdir_p(File.dirname(target))
-      FileUtils.cp(File.join(lib, file), target)
-    end
-    dest
-  end
-  env = { 'RHDL_MINIMAL_RUNTIME' => '1', 'PATH' => '', 'HOME' => dir, 'TERM' => 'dumb' }
-  options = { chdir: dir, unsetenv_others: true }
+PackageConsumer.with_home([]) do |home, installed|
+  env = { 'PATH' => '', 'HOME' => home, 'TERM' => 'dumb' }
+  options = { chdir: home, unsetenv_others: true }
   ruby = RbConfig.ruby
-  includes = ['-I', paths.join(File::PATH_SEPARATOR)]
   expected = 'CIRCT reference [1, 0]'
-  # First try ordinary Ruby with the SDK files but no circt-host checkout.
-  # The compiler facade may load, the shared library must stay unloaded.
-  out, err, status = Open3.capture3(env.merge('RHDL_MINIMAL_RUNTIME' => nil), ruby, *includes, '-e', program, **options)
-  abort "Standalone SDK failed\n#{out}#{err}" unless status.success? && out.strip == expected
-  puts 'Verified Ruby DSL before cloning the shared compiler.'
+  paths = %w[circt-support circt-dsl].map do |name|
+    File.join(PackageConsumer.install_local(name, home).full_gem_path, 'lib')
+  end
+  system(env.merge(installed), ruby, '-e', frontend, **options, exception: true)
+  puts 'Verified declaration and elaboration with the frontend alone.'
 
-  # An uninitialized submodule is a directory even before it contains files.
-  # The DSL can still run, but the source installer must reject the checkout.
-  native = File.join(paths.first, 'rhdl/codegen/circt/native')
+  spec = PackageConsumer.install_local('circt-sim-ruby', home)
+  paths << File.join(spec.full_gem_path, 'lib')
+  includes = ['-I', paths.join(File::PATH_SEPARATOR)]
+  out, err, status = Open3.capture3(env.merge(installed), ruby, '-e', program, **options)
+  abort "Standalone simulator failed\n#{out}#{err}" unless status.success? && out.strip == expected
+  puts 'Verified installed circt-sim-ruby with only its two pure Ruby dependencies.'
+
+  # Preserve lazy loading for existing Ruby programs that require just the DSL.
+  script = "abort 'unexpected RubyGems activation' if defined?(Gem)\n" + program.sub("require 'circt/sim/ruby'", '')
+  out, err, status = Open3.capture3(env, ruby, '--disable-gems', *includes, '-e', script, **options)
+  abort "Reference Ruby failed\n#{out}#{err}" unless status.success? && out.strip == expected
+  puts 'Verified lazy Ruby simulation without RubyGems, compiler sources or tool binaries.'
+  system(env, ruby, '--disable-gems', *includes, File.join(__dir__, 'reference_runtime.rb'), **options, exception: true)
+
+  # A partial checkout must still reject incomplete compiler sources on use.
+  compiler = File.join(home, 'compiler')
+  lib = File.expand_path('../gems/circt-core/lib', __dir__)
+  Dir.glob('**/*.rb', base: lib).each do |file|
+    target = File.join(compiler, file)
+    FileUtils.mkdir_p(File.dirname(target))
+    FileUtils.cp(File.join(lib, file), target)
+  end
+  native = File.join(compiler, 'rhdl/codegen/circt/native')
   FileUtils.mkdir_p(native)
   partial = program + <<~'RUBY'
+    require 'circt/core'
     abort 'Advertised incomplete compiler inputs' unless CIRCT::Host::SOURCES.empty?
     begin
       CIRCT::NativeCore.sources
@@ -75,20 +107,10 @@ Dir.mktmpdir('circt-reference') do |dir|
     if state == 'partial'
       %w[Cargo.lock Cargo.toml].each { |name| FileUtils.touch(File.join(native, name)) }
     end
-    out, err, status = Open3.capture3(env.merge('RHDL_MINIMAL_RUNTIME' => nil), ruby, *includes, '-e', partial, **options)
+    out, err, status = Open3.capture3(env, ruby, *includes, '-I', compiler, '-e', partial, **options)
     abort "DSL with #{state} compiler checkout failed\n#{out}#{err}" unless status.success? && out.strip == expected
   end
-  puts 'Verified Ruby DSL with an empty or partial compiler checkout.'
-
-  # Minimal mode also works with the compiler implementation removed.
-  %w[circt/core.rb circt/verifier.rb rhdl/codegen.rb].each { |file| FileUtils.rm_f(File.join(paths.first, file)) }
-  Dir.glob('rhdl/codegen/**/*.rb', base: paths.first).each do |file|
-    FileUtils.rm_f(File.join(paths.first, file)) unless file == 'rhdl/codegen/circt/ir.rb'
-  end
-  script = "abort 'unexpected RubyGems activation' if defined?(Gem)\n" + program
-  out, err, status = Open3.capture3(env, ruby, '--disable-gems', *includes, '-e', script, **options)
-  abort "Reference Ruby failed\n#{out}#{err}" unless status.success? && out.strip == expected
-  puts 'Verified standalone Ruby without RubyGems or compiler sources.'
+  puts 'Verified Ruby simulation with an empty or partial compiler checkout.'
 
   # IRB itself uses RubyGems. Do not add it as a dependency on minimal Ruby
   # installations. Fail on startup errors in an installed IRB.

@@ -12,8 +12,11 @@ spec = Gem::Package.new(package).spec
 abort 'Expected a native platform' unless spec.platform == Gem::Platform.local
 abort 'Build sources in binary package' if spec.files.any? { |s| s.end_with?('.rs') || s.include?('/target/') }
 
-external = spec.runtime_dependencies.map { |dep| Gem::Specification.find_by_name(dep.name, dep.requirement) }
+external = spec.runtime_dependencies.filter_map do |dep|
+  Gem::Specification.find_by_name(dep.name, dep.requirement) unless dep.name == 'circt-support'
+end
 PackageConsumer.with_home(external) do |home, env|
+  PackageConsumer.install_local('circt-support', home)
   installed = Gem::Installer.at(package, install_dir: home).install
   root = File.join(installed.full_gem_path, 'lib/circt/native')
   dir = File.join(ENV.fetch('CIRCT_ROOT'), 'bin')
@@ -37,6 +40,8 @@ PackageConsumer.with_home(external) do |home, env|
     abort 'Missing plan' unless design.native_plan(backend: :interpreter, target: 'native', model_id: nil).start_with?('RHDP')
   RUBY
   system(env, RbConfig.ruby, '-e', program, root, chdir: home, exception: true)
+  PackageConsumer.install_local('circt-dsl', home)
+  system(env, RbConfig.ruby, File.join(__dir__, 'compiler_frontends.rb'), '--isolated', chdir: home, exception: true)
   abort 'Compiled from source' if File.directory?(File.join(home, 'cache/rhdl/host'))
   program = <<~'RUBY'
     require 'circt/core'
