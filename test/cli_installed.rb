@@ -46,7 +46,8 @@ Dir.mktmpdir('circt-cli') do |dir|
   run.call('examples', 'mos6502', '--build', error: 'circt-mos6502')
   run.call('examples', 'apple2', error: 'CIRCT_EXAMPLES_ROOT')
 
-  %w[sparc-t2 a2o boom nvdla].each do |board|
+  %w[sparc-t2 a2o boom nvdla atari2600 apollo cray1 pdp1 amiga i4004 ym2151
+     pdp11 psx hp35 altair8800 snes].each do |board|
     run.call('examples', board, 'demo', error: 'CIRCT_EXAMPLES_ROOT')
   end
 
