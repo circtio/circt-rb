@@ -13,8 +13,22 @@ module RHDL
       # blocks and sends typed operations in definition order. The native core
       # resolves names and drivers, checks widths, builds state and emits FIRRTL.
       module NativeBuilder
+        CONSTRUCTION = 'circt.construction.v2'
         BATCH_SIZE = 32
         BATCH_VALUES = 32_768
+
+        # Both Ruby syntaxes ultimately use the same native typed builder.
+        # Check every part of a split build before recording its provenance.
+        def self.build(payload)
+          verify_construction!(NativeCore.request('build', payload))
+        end
+
+        def self.verify_construction!(result)
+          return result if result['construction'] == CONSTRUCTION
+
+          raise FrontendError, "Incompatible circt-host. Rebuild with #{CONSTRUCTION} support."
+        end
+        private_class_method :verify_construction!
 
         def self.generate_hierarchy(modules, top_name:, sources: nil, roots: {}, latches: [])
           Hierarchy.new(top_name, roots, sources, latches).compile(modules)
@@ -48,7 +62,7 @@ module RHDL
 
         def self.wrap(native, mod, sources:)
           paths = {}
-          result = native.query('wrap', module: Definition.new(nil, paths).encode(mod))
+          result = verify_construction!(native.query('wrap', module: Definition.new(nil, paths).encode(mod)))
           record_sources(result.fetch('files'), sources, paths)
           result
         end
@@ -126,7 +140,7 @@ module RHDL
           end
 
           def request(**payload)
-            NativeCore.request('build', payload.merge(top: @top))
+            NativeBuilder.build(payload.merge(top: @top))
           rescue ArgumentError => e
             raise FrontendError, e.message
           end

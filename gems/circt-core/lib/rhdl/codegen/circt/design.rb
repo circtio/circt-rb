@@ -113,6 +113,11 @@ module RHDL
           [report, wrapper ? design.wrap(&wrapper) : design]
         end
 
+        def self.from_typed_graph(graph)
+          generated = NativeBuilder.build(graph)
+          from_typed_firrtl(generated.fetch('firrtl'), top: graph.fetch(:top), files: generated.fetch('files'))
+        end
+
         # Preserve the exact input and real generator locations. Interactive
         # definitions such as (irb) have locations without files on disk.
         def self.from_typed_firrtl(text, top:, files:)
@@ -121,7 +126,7 @@ module RHDL
           end
           design = allocate
           design.send(:initialize_verified, nil, top, nil, nil, firrtl: text.freeze, sources: sources,
-                      provenance: { 'frontend' => 'ruby', 'construction' => 'circt.construction.v2', 'lowering' => 'firrtl' })
+                      provenance: { 'frontend' => 'ruby', 'construction' => NativeBuilder::CONSTRUCTION, 'lowering' => 'firrtl' })
           design
         end
 
@@ -150,7 +155,8 @@ module RHDL
           linked = NativeBuilder.wrap(@native, wrapper, sources: sources)
           result = self.class.allocate
           result.send(:initialize_verified, linked.fetch('linked'), wrapper.name, nil, @hints,
-                      generated: linked.fetch('generated'), sources: sources, provenance: provenance)
+                      generated: linked.fetch('generated'), sources: sources,
+                      provenance: provenance.merge('wrapper_construction' => linked.fetch('construction')))
           result
         end
 
@@ -241,7 +247,8 @@ module RHDL
           end
 
           initialize_verified(nil, elaborated.last.name, nil, nil, firrtl: input.text, sources: input.files,
-                              provenance: { 'frontend' => 'ruby', 'lowering' => 'firrtl', 'latches' => input.latches })
+                              provenance: { 'frontend' => 'ruby', 'construction' => NativeBuilder::CONSTRUCTION,
+                                            'lowering' => 'firrtl', 'latches' => input.latches })
         end
 
         # The native design owns the verified graph. Only inspection clients

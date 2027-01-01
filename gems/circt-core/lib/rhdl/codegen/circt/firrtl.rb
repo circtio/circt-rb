@@ -8,7 +8,7 @@ module RHDL
       # Frontend entry points. NativeBuilder constructs the circuit and
       # returns the exact annotated FIRRTL input for inspection and replay.
       module FIRRTL
-        VERSION = '5.1.0'
+        VERSION = '7.0.0'
         module_function
 
         def generate(mod)

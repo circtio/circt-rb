@@ -116,6 +116,12 @@ module RHDL
       # A compiled translation unit already owns its top symbol and the
       # parameter bindings of every child. Export it without re-elaborating.
       def compiled_design(component, top_name)
+        if defined?(::CIRCT::TypedRawComponent)
+          if component.is_a?(Class) && component <= ::CIRCT::TypedRawComponent
+            return component.to_circt_design(top_name: top_name)
+          end
+          return CIRCT::Design.from_instance(component, top_name: top_name) if component.is_a?(::CIRCT::TypedRawComponent)
+        end
         if defined?(RHDL::Sim::Component) && component.is_a?(RHDL::Sim::Component)
           return CIRCT::Design.from_instance(component, top_name: top_name)
         end
