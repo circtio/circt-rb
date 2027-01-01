@@ -41,7 +41,7 @@ entries.each do |entry, constant|
     require 'rubygems'
     entry, constant = ARGV
     name = entry.tr('/', '-')
-    gem name, '= 0.1.0.pre.1'
+    gem name, '= 0.2.0.pre.1'
     declared = Gem.loaded_specs.keys
     require entry
     Object.const_get(constant)
@@ -97,7 +97,7 @@ end
 # Run the same truth table in a normal installed session and a minimal
 # interpreter with only the two selected lib directories on the load path.
 paths = %w[circt-core circt-dsl].map do |name|
-  File.join(Gem::Specification.find_by_name(name, '= 0.1.0.pre.1').full_gem_path, 'lib')
+  File.join(Gem::Specification.find_by_name(name, '= 0.2.0.pre.1').full_gem_path, 'lib')
 end
 reference = <<~'RUBY'
   require 'circt/dsl'

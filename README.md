@@ -3,6 +3,9 @@
 The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
 backend plugins and a reference simulator.
 
+The source checkout uses `0.2.0.pre.1`. For typed generators and the
+shared native compiler, follow [Set up the SDK](#set-up-the-sdk).
+
 ## Install from RubyGems
 
 Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.1.0.pre.1)
@@ -12,7 +15,7 @@ system Ruby on Debian or Ubuntu, install `build-essential`, `ruby-dev`
 and `libffi-dev`.
 
 ```sh
-gem install circt --pre
+gem install circt -v 0.1.0.pre.1
 ruby -rcirct -e 'puts CIRCT::VERSION'
 circt --help
 ```
@@ -65,7 +68,7 @@ with Git symlinks enabled. If you already have
 start in `packages/circt-rb` and skip the clone commands.
 
 ```sh
-git clone --branch codex/chisel-parity https://github.com/circtio/circt-rb.git
+git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
 git -C circt-host checkout --detach 06a4714101fae26d115e00d7d176616720964d5a
 git clone https://github.com/circtio/circt-runtime.git
@@ -115,8 +118,8 @@ on PATH. Leave `VERILATOR_ROOT` unset so the compiler finds its own runtime.
 The backend checks both the compiler and its headers before building or
 reusing compiled RTL. Other backends work without Verilator.
 
-For native simulation with the RubyGems release, install stable Rust and
-Cargo, then run `circt-native build rust interpreter` once. Save the following as
+For native simulation in this checkout, install stable Rust and Cargo,
+then run `bundle exec circt-native build rust interpreter` once. Save the following as
 `half_adder.rb` and run `ruby half_adder.rb` in a fresh process. In a
 Bundler project, prefix both commands with `bundle exec`. The checks
 raise an exception on a wrong sum or carry.
@@ -143,9 +146,8 @@ empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
 
 ## Write a typed generator
 
-Use the source checkout above for this API. The RubyGems prerelease predates
-typed generators. In IRB, load `circt/dsl` to run the following example
-without Rust, CIRCT or Scala.
+Run `bundle exec irb` from this checkout to use the typed API. This
+example works without Rust, CIRCT or Scala.
 
 ```ruby
 require 'circt/dsl'
@@ -187,8 +189,8 @@ puts Adder.to_firrtl(parameters: {bits: 4})
 
 Use `circt/components` for queues, arbiters and memories. Use
 `CIRCT::Test.simulate` to reset a clocked generator before the first
-sample. See the [typed guide](https://github.com/circtio/circt-docs/blob/codex/chisel-parity/docs/public/basics/typed-generators.md)
-and [compatibility table](https://github.com/circtio/circt-docs/blob/codex/chisel-parity/docs/public/reference/chisel-compatibility.md)
+sample. See the [typed guide](https://github.com/circtio/circt-docs/blob/main/docs/public/basics/typed-generators.md)
+and [compatibility table](https://github.com/circtio/circt-docs/blob/main/docs/public/reference/chisel-compatibility.md)
 for executable examples and simulator limits.
 
 ## Inspect or supply FIRRTL
@@ -196,7 +198,7 @@ for executable examples and simulator limits.
 Ruby elaborates the hierarchy and passes hardware operations to the shared
 compiler. Rust emits the annotated FIRRTL circuit and a worker runs the
 CIRCT passes that produce verified HW, Comb and Seq MLIR.
-These APIs arrived after the published `0.1.0.pre.1` release.
+FIRRTL export and import require the compiler toolchain described above.
 
 ```ruby
 require 'circt/components'

@@ -7,7 +7,7 @@ require 'tmpdir'
 
 compile = ARGV.delete('--compile')
 abort 'Usage: ruby cli_installed.rb [--compile]' unless ARGV.empty?
-cli = Gem.bin_path('circt-cli', 'circt', '= 0.1.0.pre.1')
+cli = Gem.bin_path('circt-cli', 'circt', '= 0.2.0.pre.1')
 env = {
   'RUBYOPT' => nil, 'RUBYLIB' => nil, 'BUNDLE_GEMFILE' => nil,
   'CIRCT_EXAMPLES_ROOT' => nil
