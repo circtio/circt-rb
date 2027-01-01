@@ -315,6 +315,12 @@ module RHDL
           definitions.fetch(top_name).operations
         end
 
+        # Metadata already contains the selected closure in dependency order.
+        # Listing it must not materialize every native operation as a Ruby object.
+        def hierarchy_names
+          @order
+        end
+
         def hierarchy
           all = definitions
           @view_lock.synchronize { @views[:hierarchy] ||= @order.to_h { |n| [n, all.fetch(n)] }.freeze }
