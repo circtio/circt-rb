@@ -321,6 +321,13 @@ module RHDL
           @order
         end
 
+        # Direct children of the verified top, keyed by instance name.
+        def top_instances
+          @view_lock.synchronize do
+            @views[:top_instances] ||= JSON.parse(@native.call('top-instances'), freeze: true)
+          end
+        end
+
         def hierarchy
           all = definitions
           @view_lock.synchronize { @views[:hierarchy] ||= @order.to_h { |n| [n, all.fetch(n)] }.freeze }
