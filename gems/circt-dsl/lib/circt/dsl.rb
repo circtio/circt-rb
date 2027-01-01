@@ -19,6 +19,19 @@ module CIRCT
   DSL = RHDL::DSL
   Component = Sim::Component
   SequentialComponent = Sim::SequentialComponent
+
+  # Preserve CIRCT.compile for programs requiring only circt/dsl. The
+  # singleton method defined by circt/core takes precedence once loaded.
+  unless RHDL.minimal_runtime? || respond_to?(:compile)
+    module LazyCompiler
+      def compile(input, frontend:, **options)
+        RHDL::DSL.require_compiler!
+        CIRCT::Compiler.new.compile(input, frontend: frontend, **options)
+      end
+    end
+    extend LazyCompiler
+    private_constant :LazyCompiler
+  end
 end
 
 # The browser's mruby build omits Regexp, which typed elaboration needs.

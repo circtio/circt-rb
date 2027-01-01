@@ -29,6 +29,12 @@ frontend = declarations + <<~'RUBY'
   abort 'Frontend did not elaborate' unless Accumulator.elaborate.ports.key?(:q)
   abort 'Frontend loaded the interpreter' if defined?(CIRCT::Typed::Frame) || defined?(CIRCT::Sim::Simulator)
   abort 'Frontend loaded the compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen)
+  begin
+    CIRCT.compile(Inverter, frontend: :ruby)
+    abort 'Compiled without installing circt-core'
+  rescue LoadError => error
+    raise unless error.message.include?('circt-core')
+  end
   [Inverter, Accumulator].each do |component|
     {new: 'circt-sim-ruby', to_circt_design: 'circt-core'}.each do |method, gem|
       begin

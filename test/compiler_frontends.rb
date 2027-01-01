@@ -26,8 +26,10 @@ if ARGV.include?('--isolated')
 end
 
 [LegacyXor, TypedXor].each do |generator|
-  direct = generator.to_circt_design(parameters: {bits: 5}, fresh: true)
+  # The first direct call must activate the compiler on its own, without
+  # requiring circt/core or relying on a component method to load it first.
   design = CIRCT.compile(generator, frontend: :ruby, parameters: {bits: 5}, fresh: true)
+  direct = generator.to_circt_design(parameters: {bits: 5}, fresh: true)
   raise "Wrong ports for #{generator}" unless design.interface.map(&:width) == [5, 5, 5]
   raise "Wrong hardware for #{generator}" unless design.operations.map(&:name).include?('comb.xor')
   raise "Compiler disagreed with #{generator}" unless direct.bytecode == design.bytecode
