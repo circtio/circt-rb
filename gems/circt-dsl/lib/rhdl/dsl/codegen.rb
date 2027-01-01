@@ -27,7 +27,9 @@ module RHDL
         end
 
         # Generate Verilog through CIRCT tooling (DSL -> MLIR -> external export).
-        def to_verilog_via_circt(top_name: nil, tool: RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
+        def to_verilog_via_circt(top_name: nil, tool: nil, extra_args: [])
+          RHDL::DSL.require_compiler!
+          tool ||= RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL
           RHDL::Codegen.verilog_via_circt(
             self,
             top_name: top_name,
@@ -38,11 +40,13 @@ module RHDL
 
         # Export this component's Ruby source metadata/content
         def to_source(relative_to: nil)
+          RHDL::DSL.require_compiler!
           RHDL::Codegen::Source.component_entry(self, relative_to: relative_to)
         end
 
         # Export schematic bundle for this component hierarchy
         def to_schematic(sim_ir: nil, runner: nil)
+          RHDL::DSL.require_compiler!
           RHDL::Codegen::Schematic.bundle(
             top_class: self,
             sim_ir: sim_ir,
@@ -81,6 +85,7 @@ module RHDL
         # Compile the complete hierarchy once. Explicit fresh builds exercise
         # the raised DSL without borrowing source text or imported operations.
         def to_circt_design(top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false)
+          RHDL::DSL.require_compiler!
           RHDL::Codegen::CIRCT::Design.compile(
             self, top_name: top_name, parameters: parameters, core_mlir_path: core_mlir_path, fresh: fresh
           )
@@ -151,6 +156,7 @@ module RHDL
         end
 
         def build_circt_module(top_name: nil, parameters: {}, children: {}, memory_data: {})
+          RHDL::DSL.require_compiler!
           name = top_name || verilog_module_name
           resolved_params = resolve_codegen_parameters(parameters)
 
@@ -281,6 +287,7 @@ module RHDL
         end
 
         def circt_sequential_state(parameters)
+          RHDL::DSL.require_compiler!
           return { processes: [], sequential_targets: Set.new, reset_values: {} } unless respond_to?(:execute_sequential_for_synthesis)
 
           sequential_irs = Array(execute_sequential_for_synthesis(parameters: parameters)).compact
@@ -446,6 +453,7 @@ module RHDL
 
         # Generate CIRCT IR from Memory DSL definitions
         def memory_dsl_to_circt(memory_data = {}, parameters = {}, signal_widths: {})
+          RHDL::DSL.require_compiler!
           memories = []
           assigns = []
           write_ports = []
@@ -562,6 +570,7 @@ module RHDL
 
         # Generate CIRCT instances from structure definitions
         def structure_to_circt_instances(instance_port_info = {}, output_names = {})
+          RHDL::DSL.require_compiler!
           _instance_defs.map do |inst_def|
             component_class = inst_def[:component_class]
             # Build a map of port names to directions from the component class
@@ -620,6 +629,7 @@ module RHDL
         # Generate CIRCT assigns and wire declarations from the behavior block.
         # @param parameters [Hash] Instance parameters for parameterized widths
         def behavior_to_circt_assigns(parameters: {})
+          RHDL::DSL.require_compiler!
           return { assigns: [], wires: [] } unless behavior_defined?
 
           ctx = RHDL::Synth::Context.new(self, parameters: parameters)
