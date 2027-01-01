@@ -115,29 +115,34 @@ module RHDL
 
         def self.from_typed_graph(graph)
           generated = NativeBuilder.build(graph)
-          from_typed_firrtl(generated.fetch('firrtl'), top: graph.fetch(:top), files: generated.fetch('files'))
+          load_firrtl(generated.fetch('firrtl'), top: graph.fetch(:top), files: generated.fetch('files'),
+                       provenance: { 'frontend' => 'ruby', 'construction' => generated.fetch('construction'), 'lowering' => 'firrtl' })
         end
 
-        # Preserve the exact input and real generator locations. Interactive
-        # definitions such as (irb) have locations without files on disk.
+        # Replaying text preserves generator locations, but only the native
+        # builder can attest to how the FIRRTL was constructed.
         def self.from_typed_firrtl(text, top:, files:)
+          load_firrtl(text, top: top, files: files, provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl' })
+        end
+
+        def self.from_firrtl(text, top: nil, allow_latches: false)
+          load_firrtl(text, top: top, files: [],
+                       provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl', 'allow_latches' => allow_latches })
+        end
+
+        def self.load_firrtl(text, top:, files:, provenance:)
+          raise ArgumentError, 'Expected FIRRTL source text' unless text.is_a?(String)
+
+          # Interactive definitions such as (irb) have no file on disk.
           sources = files.select { |path| File.file?(path) }.to_h do |path|
             [path, Digest::SHA256.file(path).hexdigest]
           end
           design = allocate
-          design.send(:initialize_verified, nil, top, nil, nil, firrtl: text.freeze, sources: sources,
-                      provenance: { 'frontend' => 'ruby', 'construction' => NativeBuilder::CONSTRUCTION, 'lowering' => 'firrtl' })
-          design
-        end
-
-        def self.from_firrtl(text, top: nil, allow_latches: false)
-          raise ArgumentError, 'Expected FIRRTL source text' unless text.is_a?(String)
-
-          design = allocate
           design.send(:initialize_verified, nil, top, nil, nil, firrtl: text.dup.freeze,
-                      provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl', 'allow_latches' => allow_latches })
+                      sources: sources, provenance: provenance)
           design
         end
+        private_class_method :load_firrtl
 
         def self.from_mlir(text, top: nil, emission: nil, hints: nil, &wrapper)
           design = allocate
@@ -413,8 +418,8 @@ module RHDL
           @hints = JSON.parse(JSON.generate(provided)) if provided
           freeze_graph(@hints) if @hints
           @top_mlir = generated&.freeze || @mlir
-          @source_map = if @component_names && firrtl
-                          @component_names.keys.to_h { |name| [name, :generated] }
+          @source_map = if firrtl && (@component_names || @provenance['construction'])
+                          (@component_names&.keys || @order).to_h { |name| [name, :generated] }
                         else
                           @order.to_h { |name| [name, generated && name == top_name ? :generated : :source] }
                         end.freeze

@@ -4,9 +4,7 @@ require_relative "codegen/source/source"
 
 # CIRCT codegen (HW/Comb/Seq MLIR + compatibility aliases)
 require_relative "codegen/circt/ir"
-require_relative "codegen/circt/mlir"
 require_relative "codegen/circt/import_result"
-require_relative "codegen/circt/import_cleanup"
 require_relative "codegen/circt/flatten"
 require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/tooling"

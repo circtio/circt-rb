@@ -6,6 +6,9 @@ require_relative 'counter_vectors'
 
 CounterVectors.each do |bits, component, program, reference|
   design = CIRCT.compile(component, frontend: :ruby, top: 'Counter')
+  if $LOADED_FEATURES.any? { |path| path.match?(%r{/rhdl/codegen/circt/(mlir|import_cleanup)\.rb$}) }
+    raise 'Compiling Ruby loaded the compatibility MLIR formatter'
+  end
   raise 'Unexpected top' unless design.top_name == 'Counter'
 
   Dir.mktmpdir do |cache|

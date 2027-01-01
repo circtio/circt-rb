@@ -5,13 +5,16 @@ require 'shellwords'
 require 'fileutils'
 require 'tmpdir'
 require_relative 'arcilator_presets'
-require_relative 'import_cleanup'
 require_relative 'host'
 require_relative 'verifier'
 
 module RHDL
   module Codegen
     module CIRCT
+      # Only the compatibility reader needs the Ruby LLHD/MLIR formatter.
+      autoload :MLIR, File.expand_path('mlir', __dir__)
+      autoload :ImportCleanup, File.expand_path('import_cleanup', __dir__)
+
       module Tooling
         module_function
 
