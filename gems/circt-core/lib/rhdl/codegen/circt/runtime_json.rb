@@ -1586,12 +1586,16 @@ module RHDL
 
         def runtime_sensitive_signal_names(assign_map:, signal_widths:)
           widths = {}
-          assign_map.each_with_object(Set.new) do |(name, expr), names|
+          names = Set.new
+          # Hash#each passes both arguments directly. Avoid a pair allocation
+          # per assignment while the table still contains dead signals.
+          assign_map.each do |name, expr|
             if signal_widths[name].to_i > MAX_RUNTIME_SIGNAL_WIDTH ||
                !runtime_expr_tree_fits_native_width?(expr, cache: widths)
               names.add(name.to_s)
             end
           end
+          names
         end
 
         def normalized_slice_bounds(range)
@@ -2525,7 +2529,7 @@ module RHDL
         end
 
         def dedupe_by_name(entries)
-          entries.uniq { |entry| entry.name.to_s }
+          entries.uniq { |entry| runtime_name(entry.name) }
         end
 
         def sanitize_runtime_name(name)
