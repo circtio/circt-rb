@@ -386,34 +386,6 @@ module RHDL
           info
         end
 
-        def resolve_child_parameters(instance, parent)
-          instance.fetch(:parameters, {}).transform_values do |value|
-            value.is_a?(Symbol) ? parent.fetch(value, value) : value
-          end
-        end
-
-        def resolve_codegen_parameters(parameters)
-          resolved = _parameter_defs.reject { |_, default| default.is_a?(Proc) }.merge(parameters)
-          context = nil
-          _parameter_defs.each do |name, default|
-            next if resolved.key?(name)
-
-            context ||= Object.new
-            resolved.each { |key, value| context.instance_variable_set(:"@#{key}", value) }
-            resolved[name] = context.instance_exec(&default)
-          end
-          resolved.transform_values { |value| copy_parameter_value(value) }
-        end
-
-        def copy_parameter_value(value)
-          case value
-          when String then value.dup
-          when Array then value.map { |item| copy_parameter_value(item) }
-          when Hash then value.transform_values { |item| copy_parameter_value(item) }
-          else value
-          end
-        end
-
         def to_ir(top_name: nil, parameters: {})
           to_circt_design(top_name: top_name, parameters: parameters, fresh: true).top_mlir
         end
