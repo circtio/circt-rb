@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'rhdl/dsl/bit_range'
+require 'rhdl/dsl/branching'
 require_relative 'signed'
 
 module RHDL
@@ -233,8 +234,11 @@ module RHDL
       end
 
       def otherwise(value)
-        @width = [@width, operand_width(value)].max
-        @value = resolve(value) & MaskCache.mask(@width) unless @selected
+        @width = [@width, DSL::Branching.width(value)].max
+        unless @selected
+          source_width = value.is_a?(Integer) ? @width : operand_width(value)
+          @value = resolve(value) & MaskCache.mask(source_width)
+        end
         self
       end
     end

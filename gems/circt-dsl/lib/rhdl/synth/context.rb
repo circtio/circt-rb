@@ -159,9 +159,9 @@ module RHDL
       # Helper for conditional expressions (mux)
       def mux(condition, when_true, when_false)
         cond = wrap_expr(condition)
-        true_expr = wrap_expr(when_true)
-        false_expr = wrap_expr(when_false)
-        width = [true_expr.width, false_expr.width].max
+        width = [DSL::Branching.width(when_true), DSL::Branching.width(when_false)].max
+        true_expr = wrap_arm(when_true, width)
+        false_expr = wrap_arm(when_false, width)
         Mux.new(cond, true_expr, false_expr, width)
       end
 
@@ -250,11 +250,12 @@ module RHDL
       # keys and grouped keys like { [2, 3] => expr }.
       def case_expr(selector, cases, default: 0, width:)
         sel = wrap_expr(selector)
-        result = wrap_expr(default)
+        declared_width = width || DSL::Branching.case_width(cases, default)
+        result = wrap_arm(default, declared_width)
         inferred_width = result.width
 
         cases.reverse_each do |raw_keys, expr|
-          wrapped = wrap_expr(expr)
+          wrapped = wrap_arm(expr, declared_width)
           inferred_width = [inferred_width, wrapped.width].max
           Array(raw_keys).reverse_each do |value|
             # Labels compare as integers. Truncating them to a literal would
@@ -320,6 +321,10 @@ module RHDL
         end
       end
 
+      def wrap_arm(expr, width)
+        expr.is_a?(Integer) && expr.negative? ? lit(expr, width: width) : wrap_expr(expr)
+      end
+
       def resize_ir(ir_expr, target_width)
         RHDL::Codegen::CIRCT::IR::Resize.new(expr: ir_expr, width: target_width)
       end
@@ -328,26 +333,12 @@ module RHDL
     # A branch with defaults followed by overrides must see its own defaults
     # and the bindings in effect on entry, without changing its sibling arms.
     class BranchValue < Expr
+      include DSL::Branching::OrderedWrites
+
       def initialize(assignments, name, width)
         super(width)
         @assignments = assignments
         @name = name
-      end
-
-      def to_ir(cache = nil)
-        cache ||= {}
-        bindings = cache[[self.class, @assignments.object_id]] ||= begin
-          values = cache.fetch(:bindings, {}).dup
-          @assignments.each do |write|
-            expr = write[:expr].to_ir(bindings: values)
-            if expr.width != write[:width]
-              expr = RHDL::Codegen::CIRCT::IR::Resize.new(expr: expr, width: write[:width])
-            end
-            values[write[:target]] = expr
-          end
-          values
-        end
-        bindings.fetch(@name)
       end
     end
 

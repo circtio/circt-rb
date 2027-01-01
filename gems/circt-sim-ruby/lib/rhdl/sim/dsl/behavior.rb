@@ -57,6 +57,8 @@ module RHDL
             mask_value(compute_value(expr.expr), expr.width)
           when BehaviorResize
             mask_value(compute_value(expr.expr), expr.width)
+          when BehaviorBranchValue
+            compute_branch(expr)
           when BehaviorSignalRef
             # Check output_values first so that values computed earlier in this
             # behavior block execution are visible to later assignments
@@ -119,6 +121,17 @@ module RHDL
 
         def compute_custom_value(expr)
           raise "Unknown expression type: #{expr.class}"
+        end
+
+        def compute_branch(expr)
+          outer = @output_values
+          @output_values = outer.dup
+          expr.assignments.each do |write|
+            @output_values[write[:target]] = mask_value(compute_value(write[:expr]), write[:width])
+          end
+          @output_values.fetch(expr.name)
+        ensure
+          @output_values = outer
         end
 
         def compute_binary(op, left, right, width, operand_width = width)

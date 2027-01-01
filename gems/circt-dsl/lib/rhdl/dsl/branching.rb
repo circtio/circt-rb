@@ -6,6 +6,44 @@ module RHDL
     # per output. The evaluators supply capture_branch and write_branch for
     # their own signal representation, so Ruby execution never needs CIRCT IR.
     module Branching
+      # The width of a choice is fixed at elaboration, independently of
+      # which arm is selected. Raw negative integers use two's complement.
+      def self.width(value)
+        return value.width if value.respond_to?(:width)
+        return 1 unless value.is_a?(Integer)
+
+        value.negative? ? value.bit_length + 1 : [value.bit_length, 1].max
+      end
+
+      def self.case_width(cases, fallback)
+        result = width(fallback)
+        cases.each_value { |value| result = [result, width(value)].max }
+        result
+      end
+
+      # Both legacy expression representations preserve ordered writes in
+      # one arm until lowering. A read after a write sees the value limited
+      # to the destination's width, with no changes to sibling branches.
+      module OrderedWrites
+        attr_reader :assignments, :name
+
+        def to_ir(cache = nil)
+          cache ||= {}
+          bindings = cache[[self.class, @assignments.object_id]] ||= begin
+            values = cache.fetch(:bindings, {}).dup
+            @assignments.each do |write|
+              expr = write[:expr].to_ir(bindings: values)
+              if expr.width != write[:width]
+                expr = RHDL::Codegen::CIRCT::IR::Resize.new(expr: expr, width: write[:width])
+              end
+              values[write[:target]] = expr
+            end
+            values
+          end
+          bindings.fetch(@name)
+        end
+      end
+
       class Branches
         def initialize(arms, &capture)
           @arms = arms

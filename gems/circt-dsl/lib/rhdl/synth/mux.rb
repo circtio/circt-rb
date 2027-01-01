@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'rhdl/dsl/branching'
+
 module RHDL
   module Synth
     # Synthesis mux (conditional)
@@ -21,8 +23,12 @@ module RHDL
       end
 
       def otherwise(value)
-        @when_false = wrap(value)
-        @width = [@when_true.width, @when_false.width].max
+        @width = [@when_true.width, DSL::Branching.width(value)].max
+        @when_false = if value.is_a?(Integer) && value.negative?
+          Literal.new(value & ((1 << @width) - 1), @width)
+        else
+          wrap(value)
+        end
         self
       end
 

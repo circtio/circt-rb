@@ -196,10 +196,9 @@ module RHDL
       # Helper for conditional expressions (mux)
       # Returns a LocalProxy to ensure subsequent operations work correctly
       def mux(condition, when_true, when_false)
-        cond_val = resolve_value(condition)
-        selected = cond_val != 0 ? when_true : when_false
-        val, width = resolve_value_with_width(selected)
-        LocalProxy.new(nil, val, width, self)
+        width = [DSL::Branching.width(when_true), DSL::Branching.width(when_false)].max
+        selected = resolve_value(condition) != 0 ? when_true : when_false
+        LocalProxy.new(nil, arm_value(selected, width), width, self)
       end
 
       # Helper for creating literal values with explicit width
@@ -230,9 +229,7 @@ module RHDL
       # Case select - lookup table style case statement
       # Usage: case_select(op, { 0 => a + b, 1 => a - b, 2 => a & b }, default: 0)
       def case_select(selector, cases, default: 0)
-        width = resolve_value_with_width(default).last
-        cases.each_value { |expr| width = [width, resolve_value_with_width(expr).last].max }
-        case_expr(selector, cases, default: default, width: width)
+        case_expr(selector, cases, default: default, width: DSL::Branching.case_width(cases, default))
       end
 
       # Case expression helper used by raised imported source. Supports grouped
@@ -241,10 +238,7 @@ module RHDL
         sel_val, sel_width = resolve_value_with_width(selector)
         sel_val &= MaskCache.mask(sel_width)
         match = cases.find { |keys, _| keys.is_a?(Array) ? keys.include?(sel_val) : keys == sel_val }
-        # Wrap a narrow branch before zero extension. The result is an
-        # expression, so chained operations must use normal operand widths.
-        value, branch_width = resolve_value_with_width(match ? match.last : default)
-        ValueProxy.create(value & MaskCache.mask([branch_width, width].min), width, self)
+        ValueProxy.create(arm_value(match ? match.last : default, width), width, self)
       end
 
       # Memory read expression - reads from memory array using address expression
@@ -268,6 +262,15 @@ module RHDL
       end
 
       private
+
+      # A sized value wraps before zero extension. Raw integers are fitted
+      # to the width of the whole choice, including negative constants.
+      def arm_value(arm, width)
+        return arm & MaskCache.mask(width) if arm.is_a?(Integer)
+
+        value, branch_width = resolve_value_with_width(arm)
+        value & MaskCache.mask([branch_width, width].min)
+      end
 
       def capture_branch(&block)
         (@outer_assignments ||= []) << @assignments

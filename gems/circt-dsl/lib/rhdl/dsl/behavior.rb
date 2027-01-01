@@ -266,6 +266,9 @@ module RHDL
         end
 
         def to_ir(cache = nil)
+          bound = cache&.dig(:bindings, @name)
+          return bound if bound
+
           memoize_ir(cache) do
             RHDL::Codegen::CIRCT::IR::Signal.new(name: @name, width: @width)
           end
@@ -452,14 +455,14 @@ module RHDL
 
         def initialize(condition, when_true: nil, when_false: nil, width: nil)
           @condition = condition.is_a?(BehaviorExpr) ? condition : BehaviorLiteral.new(condition)
-          @when_true_expr = when_true
-          @when_false_expr = when_false
-          super(width: width || when_true&.width || 1)
+          super(width: width || [Branching.width(when_true), Branching.width(when_false)].max)
+          @when_true_expr = arm(when_true)
+          @when_false_expr = arm(when_false)
         end
 
         def otherwise(value)
-          @when_false_expr = value.is_a?(BehaviorExpr) ? value : BehaviorLiteral.new(value)
-          @width = [@when_true_expr&.width || 1, @when_false_expr.width].max
+          @width = [Branching.width(@when_true_expr), Branching.width(value)].max
+          @when_false_expr = arm(value)
           self
         end
 
@@ -472,6 +475,14 @@ module RHDL
               width: @width
             )
           end
+        end
+
+        private
+
+        def arm(value)
+          return value if value.nil? || value.is_a?(BehaviorExpr)
+
+          BehaviorLiteral.new(value, width: @width)
         end
       end
 
@@ -590,6 +601,16 @@ module RHDL
         end
       end
 
+      class BehaviorBranchValue < BehaviorExpr
+        include Branching::OrderedWrites
+
+        def initialize(assignments, name, width)
+          super(width: width)
+          @assignments = assignments
+          @name = name
+        end
+      end
+
       # Proxy for output signals that captures assignments
       class BehaviorOutputProxy < BehaviorSignalRef
         attr_reader :assignments
@@ -603,6 +624,7 @@ module RHDL
         # The <= operator for assignments
         def <=(expr)
           origin = @context.source_origin if @context&.synthesis?
+          expr = BehaviorLiteral.new(expr, width: @width) if expr.is_a?(Integer) && expr.negative?
           assignment = BehaviorAssignment.new(self, expr.is_a?(BehaviorExpr) ? expr : BehaviorLiteral.new(expr), origin)
           @context&.record_assignment(assignment)
           assignment
@@ -623,6 +645,7 @@ module RHDL
 
         def synthesis_mode!
           @mode = SYNTH_MODE
+          @branch_origins = {}
           @assignments.clear
           @locals.clear
           self
@@ -649,10 +672,24 @@ module RHDL
           @assignments = []
           yield
           values = {}
-          @assignments.each { |assignment| values[assignment.target.name] = assignment.expr }
+          @assignments.each do |assignment|
+            name = assignment.target.name
+            @branch_origins[name] = assignment.origin if assignment.origin
+            values[name] = assignment.expr
+          end
+          return values if values.size == @assignments.size
+
+          writes = @assignments.map do |a|
+            { target: a.target.name, width: a.target.width, expr: a.expr }
+          end
+          values.each_key { |name| values[name] = BehaviorBranchValue.new(writes, name, @proxies[name].width) }
           values
         ensure
           @assignments = outer
+        end
+
+        def record_branch(target, expr)
+          record_assignment(BehaviorAssignment.new(target, expr, @branch_origins&.[](target.name)))
         end
 
         def record_local(local_var)
@@ -739,7 +776,7 @@ module RHDL
 
         def write_branch(name)
           target = @proxies.fetch(name)
-          target <= yield(target.width)
+          @context.record_branch(target, yield(target.width))
         end
         private :capture_branch, :write_branch
 
@@ -749,10 +786,7 @@ module RHDL
 
         # Helper for conditional expressions
         def mux(condition, when_true, when_false)
-          cond = condition.is_a?(BehaviorExpr) ? condition : BehaviorLiteral.new(condition)
-          true_expr = when_true.is_a?(BehaviorExpr) ? when_true : BehaviorLiteral.new(when_true)
-          false_expr = when_false.is_a?(BehaviorExpr) ? when_false : BehaviorLiteral.new(when_false)
-          BehaviorConditional.new(cond, when_true: true_expr, when_false: false_expr)
+          BehaviorConditional.new(condition, when_true: when_true, when_false: when_false)
         end
 
         def port_width(name)
@@ -812,21 +846,14 @@ module RHDL
 
         # Simple if-else for single expression
         def if_else(condition, then_expr, else_expr)
-          cond = condition.is_a?(BehaviorExpr) ? condition : BehaviorLiteral.new(condition)
-          then_val = then_expr.is_a?(BehaviorExpr) ? then_expr : BehaviorLiteral.new(then_expr)
-          else_val = else_expr.is_a?(BehaviorExpr) ? else_expr : BehaviorLiteral.new(else_expr)
-          BehaviorConditional.new(cond, when_true: then_val, when_false: else_val)
+          mux(condition, then_expr, else_expr)
         end
 
         # Case select - lookup table style case statement
         # Returns a BehaviorCaseSelect expression for synthesis, or evaluates for simulation
         # Usage: case_select(op, { 0 => a + b, 1 => a - b, 2 => a & b }, default: 0)
         def case_select(selector, cases, default: 0)
-          # Determine width from first case value
-          first_val = cases.values.first
-          width = first_val.is_a?(BehaviorExpr) ? first_val.width : 8
-
-          BehaviorCaseSelect.new(selector, cases, default_val: default, width: width)
+          BehaviorCaseSelect.new(selector, cases, default_val: default, width: Branching.case_width(cases, default))
         end
 
         # Memory read expression for use in behavior blocks
