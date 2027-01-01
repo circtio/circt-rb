@@ -100,6 +100,24 @@ entries.each do |entry, constant|
   system(env, RbConfig.ruby, '-e', code, entry, constant, exception: true)
 end
 
+# Legacy tool entry points must also work in a fresh interpreter, without
+# the umbrella gem loading the Ruby simulator or debugger on their behalf.
+%w[rhdl/debug rhdl/tui].each do |entry|
+  program = <<~'RUBY'
+    require ARGV.first
+    sim = if ARGV.first == 'rhdl/tui'
+            RHDL::TUI::SimulatorTUI.new.simulator
+          else
+            RHDL::Debug::DebugSimulator.new
+          end
+    abort 'Missing debug simulator' unless sim.is_a?(RHDL::Sim::Simulator)
+    sim.add_clock(RHDL::Sim::Clock.new('clk'))
+    sim.probe(RHDL::Sim::Wire.new('data', width: 8))
+    abort 'Debugger loaded a compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen)
+  RUBY
+  system(env, RbConfig.ruby, '-e', program, entry, exception: true)
+end
+
 # Run the same truth table in a normal installed session and a minimal
 # interpreter with only the three pure Ruby lib directories on the load path.
 paths = %w[circt-support circt-dsl circt-sim-ruby].map do |name|

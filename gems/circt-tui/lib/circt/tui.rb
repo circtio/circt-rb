@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'circt/debug'
 require 'rhdl/tui'
 
 module CIRCT
