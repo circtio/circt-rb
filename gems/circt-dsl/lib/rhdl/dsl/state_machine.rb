@@ -28,7 +28,7 @@
 #
 #       state :GREEN, value: 2 do
 #         output red: 0, yellow: 0, green: 1
-#         transition to: :YELLOW, when_cond: proc { in_val(:sensor) == 0 }
+#         transition to: :YELLOW, when_cond: :sensor
 #       end
 #
 #       initial_state :RED
@@ -80,9 +80,10 @@ module RHDL
 
       # State machine builder
       class StateMachineBuilder
-        attr_reader :clock, :reset, :states, :initial, :state_output_name, :state_width
+        attr_reader :clock, :reset, :states, :initial, :state_output_name, :state_width, :origin
 
-        def initialize(clock:, reset: nil)
+        def initialize(clock:, reset: nil, origin: nil)
+          @origin = origin
           @clock = clock
           @reset = reset
           @states = {}
@@ -110,79 +111,19 @@ module RHDL
         def calculated_state_width
           return @state_width if @state_width
           max_value = @states.values.map(&:value).max || 0
-          max_value == 0 ? 1 : Math.log2(max_value + 1).ceil
+          [max_value.bit_length, 1].max
         end
 
-        # Generate IR for synthesis
+        # Preserve the public inspection helper while sharing the compiler's
+        # transition logic. The interpreter uses the declarations directly.
         def to_ir
-          width = calculated_state_width
-
-          # Build next-state logic as nested mux
-          next_state_cases = @states.transform_values do |state_def|
-            if state_def.transitions.empty?
-              # Stay in current state
-              RHDL::Codegen::CIRCT::IR::Literal.new(value: state_def.value, width: width)
-            else
-              # Build transition logic
-              build_transition_ir(state_def.transitions, width)
-            end
-          end
-
-          # Output assignments per state
-          output_cases = {}
-          first_state = @states.values.first
-          return {} unless first_state
-
-          first_state.outputs.keys.each do |output_name|
-            output_cases[output_name] = @states.transform_values do |state_def|
-              value = state_def.outputs[output_name] || 0
-              RHDL::Codegen::CIRCT::IR::Literal.new(value: value, width: 1)
-            end
-          end
-
-          {
-            state_width: width,
-            initial_value: @states[@initial]&.value || 0,
-            next_state: next_state_cases,
-            outputs: output_cases
-          }
+          synthesis({}).description
         end
 
-        private
-
-        def build_transition_ir(transitions, width)
-          # Start with staying in current state
-          result = nil
-
-          transitions.reverse.each do |trans|
-            target_value = @states[trans.target]&.value || 0
-            target_ir = RHDL::Codegen::CIRCT::IR::Literal.new(value: target_value, width: width)
-
-            if trans.condition
-              # Conditional transition
-              if result.nil?
-                result = target_ir
-              else
-                cond_ir = if trans.condition.is_a?(Symbol)
-                           RHDL::Codegen::CIRCT::IR::Signal.new(name: trans.condition, width: 1)
-                         else
-                           # For procs, we'll handle in simulation
-                           RHDL::Codegen::CIRCT::IR::Literal.new(value: 1, width: 1)
-                         end
-                result = RHDL::Codegen::CIRCT::IR::Mux.new(
-                  condition: cond_ir,
-                  when_true: target_ir,
-                  when_false: result,
-                  width: width
-                )
-              end
-            else
-              # Unconditional transition (or delayed)
-              result = target_ir
-            end
-          end
-
-          result
+        def synthesis(widths)
+          RHDL::DSL.require_compiler!
+          require_relative 'codegen/state_machine'
+          Synthesis.new(self, widths)
         end
       end
 
@@ -194,7 +135,8 @@ module RHDL
         # @yield [StateMachineBuilder] Block to configure the FSM
         #
         def state_machine(clock:, reset: nil, &block)
-          @_state_machine = StateMachineBuilder.new(clock: clock, reset: reset)
+          origin = block.source_location if block.respond_to?(:source_location)
+          @_state_machine = StateMachineBuilder.new(clock: clock, reset: reset, origin: origin)
           @_state_machine.instance_eval(&block)
         end
 

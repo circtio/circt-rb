@@ -177,6 +177,10 @@ module RHDL
 
           behavior_result = behavior_to_circt_assigns(parameters: resolved_params)
           assigns = behavior_result[:assigns].dup
+          if respond_to?(:_lookup_tables) && !_lookup_tables.empty?
+            widths = ports.to_h { |port| [port.name.to_sym, port.width] }
+            _lookup_tables.each_value { |table| assigns.concat(table.to_ir(widths: widths)) }
+          end
 
           seq_state = circt_sequential_state(resolved_params)
           processes = seq_state[:processes]
@@ -257,6 +261,10 @@ module RHDL
           wires = behavior_result[:wires]
           nets = (wires + instance_nets + instance_output_nets).uniq { |net| net.name.to_s }
 
+          if respond_to?(:state_machine_defined?) && state_machine_defined?
+            widths = (ports + nets + regs).to_h { |signal| [signal.name.to_sym, signal.width] }
+            _state_machine.synthesis(widths).append_to(regs, assigns, processes)
+          end
           instances = structure_to_circt_instances(instance_port_info, output_names)
 
           memories = []
@@ -395,7 +403,7 @@ module RHDL
         def circt_declaration_signature
           [
             _port_defs, _signal_defs, _parameter_defs, _instance_defs, _connection_defs,
-            @_behavior_block, @_sequential_blocks, @_memories, @_sync_writes, @_async_reads, @_sync_reads
+            @_behavior_block, @_sequential_blocks, @_state_machine, @_lookup_tables, @_memories, @_sync_writes, @_async_reads, @_sync_reads
           ].hash
         end
 

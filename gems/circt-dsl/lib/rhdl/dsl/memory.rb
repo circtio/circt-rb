@@ -320,9 +320,10 @@ module RHDL
       # Lookup table builder
       class LookupTableBuilder
         attr_reader :name, :input_signal, :input_width, :outputs, :default_values
-        attr_reader :entries
+        attr_reader :entries, :origin
 
-        def initialize(name)
+        def initialize(name, origin: nil)
+          @origin = origin
           @name = name
           @input_signal = nil
           @input_width = 8
@@ -353,8 +354,10 @@ module RHDL
         end
 
         # Generate IR for synthesis
-        def to_ir
+        def to_ir(widths: {})
+          RHDL::DSL.require_compiler!
           @outputs.map do |output_name, output_width|
+            output_width = widths.fetch(output_name, output_width)
             cases = @entries.transform_keys { |k| [k] }
                            .transform_values { |vals|
                              RHDL::Codegen::CIRCT::IR::Literal.new(
@@ -369,7 +372,7 @@ module RHDL
             )
 
             case_ir = RHDL::Codegen::CIRCT::IR::Case.new(
-              selector: RHDL::Codegen::CIRCT::IR::Signal.new(name: @input_signal, width: @input_width),
+              selector: RHDL::Codegen::CIRCT::IR::Signal.new(name: @input_signal, width: widths.fetch(@input_signal, @input_width)),
               cases: cases,
               default: default_ir,
               width: output_width
@@ -377,7 +380,7 @@ module RHDL
 
             RHDL::Codegen::CIRCT::IR::Assign.new(
               target: output_name,
-              expr: case_ir
+              expr: case_ir, origin: @origin
             )
           end
         end
@@ -510,7 +513,8 @@ module RHDL
         #
         def lookup_table(name, &block)
           @_lookup_tables ||= {}
-          builder = LookupTableBuilder.new(name)
+          origin = block.source_location if block.respond_to?(:source_location)
+          builder = LookupTableBuilder.new(name, origin: origin)
           block.call(builder)
           @_lookup_tables[name] = builder
         end
