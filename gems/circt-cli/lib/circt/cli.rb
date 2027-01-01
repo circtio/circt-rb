@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'circt/components'
+require 'circt/sim/ruby'
 require 'circt/diagram'
 require 'circt/import'
 require 'circt/raise'

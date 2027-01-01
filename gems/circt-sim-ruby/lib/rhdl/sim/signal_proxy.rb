@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../dsl/bit_range'
+require 'rhdl/dsl/bit_range'
 require_relative 'signed'
 require_relative 'value_proxy'
 

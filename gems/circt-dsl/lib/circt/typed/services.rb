@@ -61,9 +61,8 @@ module CIRCT
       end
 
       def export(target, bound: nil)
-        unless defined?(CIRCT::NativeCore)
-          raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime'
-        end
+        raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime' if RHDL.minimal_runtime?
+        RHDL::DSL.require_compiler!
         CIRCT::NativeCore.request('typed.export', {circuit: native_graph, target: target, bound: bound}.compact)
       end
 

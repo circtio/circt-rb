@@ -88,13 +88,6 @@ module RHDL
       def schedule_output(name, value)
         @pending_outputs[name] = value
       end
-
-      class << self
-        # Check if sequential block is defined
-        def sequential_defined?
-          respond_to?(:_sequential_blocks) ? _sequential_blocks.any? : (respond_to?(:_sequential_block) && _sequential_block)
-        end
-      end
     end
   end
 end

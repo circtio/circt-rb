@@ -4,11 +4,11 @@ module CIRCT
   module Typed
     class Definition
       def compile(monitors: nil, clocks: nil)
-        raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime' unless defined?(CIRCT::NativeCore)
+        raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime' if RHDL.minimal_runtime?
+        RHDL::DSL.require_compiler!
         graph = native_graph(monitors: monitors)
         clocks.concat(ClockHarness.attach(graph)) if clocks
-        generated = CIRCT::NativeCore.request('build', graph)
-        CIRCT::Design.from_typed_firrtl(generated.fetch('firrtl'), top: name, files: generated.fetch('files'))
+        CIRCT::Design.from_typed_graph(graph)
       end
     end
   end
@@ -16,6 +16,7 @@ module CIRCT
   # Raw components have only the ports the author declares. A generator can
   # use ordinary Ruby loops and conditionals for elaboration-time decisions.
   class TypedRawComponent
+    extend RHDL::DSL::InstanceFactory
     extend Typed::Types
     include Typed::PortAccess
 
@@ -92,61 +93,23 @@ module CIRCT
 
       def to_verilog(extra_args: [], **options)
         return export(:system_verilog, **options) if extra_args.empty?
+        RHDL::DSL.require_compiler!
         RHDL::Codegen.verilog_from_mlir(export(:verilog_mlir, **options), extra_args: extra_args)
       end
       alias to_verilog_hierarchy to_verilog
     end
 
-    attr_reader :definition, :cycle, :name
-
-    def initialize(name = nil, choices: {}, layers: nil, **parameters)
-      definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
-      initialize_definition(name || definition.name, definition)
-    end
-
     def self.from_definition(definition)
+      RHDL::DSL.require_ruby!
       raise Typed::Error, 'Expected a definition of this generator' unless definition.klass == self
       allocate.tap { |dut| dut.send(:initialize_definition, definition.name, definition) }
     end
 
-    def initialize_definition(name, definition)
-      @name, @definition = name, definition
-      @definition.require_simulation!(:ruby)
-      @frame = Typed::Frame.new(@definition)
-      @cycle = 0
-    end
-
-    private :initialize_definition
-
-    def backend = :ruby
     def parameter_values = @definition.params
 
     def to_circt_design(top_name: nil, fresh: false)
       return @definition.compile if !top_name || top_name.to_s == @definition.name
       self.class.to_circt_design(top_name: top_name, parameters: parameter_values, fresh: fresh)
-    end
-
-    def write_leaf(port, path, value)
-      @frame.inputs[[port.id, *path]] = value
-      @frame.clear
-    end
-
-    def read_leaf(port, path) = @frame.read(port.id, path)
-
-    def evaluate = sample(false)
-    def commit = sample(true)
-    def propagate = sample(true)
-
-    def sample(commit)
-      check_deadline if commit
-      changes, events = [], []
-      @frame.sample(commit, changes, events)
-      changes.each(&:call)
-      @frame.clear
-      @cycle += 1 if commit
-      @waves&.capture(self)
-      process_events(events)
-      self
     end
   end
 

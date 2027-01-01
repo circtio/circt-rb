@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'gems/circt-core/lib/circt/version'
+require_relative 'gems/circt-support/lib/circt/version'
 
 module CirctGem
   def self.build(path, summary:, dependencies:, external: {}, native: nil)

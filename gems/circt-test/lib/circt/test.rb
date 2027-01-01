@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'circt/dsl'
+require 'circt/sim/ruby'
 require 'circt/sim' unless RHDL.minimal_runtime?
 require_relative 'test/waves'
 require_relative 'test/harness'

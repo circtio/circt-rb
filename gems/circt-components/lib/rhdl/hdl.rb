@@ -21,6 +21,7 @@ module RHDL
   module HDL
     # Convenience method to create a simulator with components
     def self.simulator(&block)
+      RHDL::DSL.require_ruby!
       sim = RHDL::Sim::Simulator.new
       block.call(sim) if block_given?
       sim

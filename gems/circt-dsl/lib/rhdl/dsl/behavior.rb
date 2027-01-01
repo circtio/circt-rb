@@ -54,7 +54,6 @@ module RHDL
       extend RHDL::Support::Concern
 
       # Execution modes
-      SIM_MODE = :simulation
       SYNTH_MODE = :synthesis
 
       # Base class for behavior expressions in synthesis mode
@@ -532,20 +531,6 @@ module RHDL
         end
       end
 
-      # Case expression wrapper for synthesis
-      class BehaviorCaseExpr < BehaviorExpr
-        attr_reader :ir
-
-        def initialize(ir, width:)
-          @ir = ir
-          super(width: width)
-        end
-
-        def to_ir(cache = nil)
-          memoize_ir(cache) { @ir }
-        end
-      end
-
       # Memory read expression for synthesis
       class BehaviorMemoryRead < BehaviorExpr
         attr_reader :memory_name, :addr
@@ -618,29 +603,9 @@ module RHDL
             output_proxy = @context.proxies[output_name]
             width = output_proxy&.width || 8
 
-            # Create case IR for this output
-            case_ir = build_case_ir(cases, default, width)
-            BehaviorAssignment.new(output_proxy, BehaviorCaseExpr.new(case_ir, width: width))
+            expr = BehaviorCaseSelect.new(@selector, cases, default_val: default, width: width)
+            BehaviorAssignment.new(output_proxy, expr)
           end
-        end
-
-        private
-
-        def build_case_ir(cases, default, width)
-          ir_cases = cases.transform_keys { |k| [k] }
-                         .transform_values { |v| to_ir_expr(v, width) }
-
-          RHDL::Codegen::CIRCT::IR::Case.new(
-            selector: to_ir_expr(@selector, @selector.width),
-            cases: ir_cases,
-            default: default ? to_ir_expr(default, width) : nil,
-            width: width
-          )
-        end
-
-        def to_ir_expr(expr, width)
-          return expr.to_ir if expr.respond_to?(:to_ir)
-          RHDL::Codegen::CIRCT::IR::Literal.new(value: expr.to_i, width: width)
         end
       end
 
@@ -793,27 +758,14 @@ module RHDL
 
       # Context for evaluating behavior blocks
       class BehaviorContext
-        attr_reader :mode, :input_values, :output_values, :assignments, :component_class, :locals, :proxies, :parameters
-        attr_accessor :component  # Reference to component instance for memory access
+        attr_reader :mode, :assignments, :component_class, :locals, :proxies, :parameters
 
         def initialize(component_class, parameters: {})
           @parameters = parameters
           @component_class = component_class
-          @component = nil
-          @mode = SIM_MODE
-          @input_values = {}
-          @output_values = {}
           @assignments = []
           @locals = []
           @proxies = {}
-        end
-
-        def simulation_mode!
-          @prepared_block = nil
-          @mode = SIM_MODE
-          @assignments.clear
-          @locals.clear
-          self
         end
 
         def synthesis_mode!
@@ -821,10 +773,6 @@ module RHDL
           @assignments.clear
           @locals.clear
           self
-        end
-
-        def simulation?
-          @mode == SIM_MODE
         end
 
         def synthesis?
@@ -869,32 +817,9 @@ module RHDL
           @proxies
         end
 
-        def prepare_simulation(input_values, evaluator, &block)
-          @input_values = input_values.transform_keys(&:to_sym)
-          @output_values = {}
-          return if simulation? && @prepared_block.equal?(block)
-
-          simulation_mode!
-          evaluator.new(self, create_proxies).evaluate(&block)
-          @prepared_block = block if @component&.instance_variable_defined?(:@simulation_contexts)
-        end
-
-        # Evaluate for simulation - returns hash of output values
-        def evaluate_for_simulation(input_values, &block)
-          prepare_simulation(input_values, BehaviorEvaluator, &block)
-
-          # Process assignments and compute output values
-          @assignments.each do |assignment|
-            target_name = assignment.target.name
-            value = compute_value(assignment.expr)
-            @output_values[target_name] = mask_value(value, assignment.target.width)
-          end
-
-          @output_values
-        end
-
         # Evaluate for synthesis - returns hash with wires, wire_assigns, and output_assigns
         def evaluate_for_synthesis(&block)
+          RHDL::DSL.require_compiler!
           synthesis_mode!
           proxies = create_proxies
 
@@ -922,175 +847,6 @@ module RHDL
         def resize_to_target(ir_expr, target_width)
           return ir_expr if ir_expr.width == target_width
           RHDL::Codegen::CIRCT::IR::Resize.new(expr: ir_expr, width: target_width)
-        end
-
-        # Compute the actual value of an expression during simulation
-        def compute_value(expr)
-          case expr
-          when BehaviorLiteral
-            mask_value(expr.value, expr.width)
-          when BehaviorLocal
-            # Evaluate the underlying expression
-            mask_value(compute_value(expr.expr), expr.width)
-          when BehaviorResize
-            mask_value(compute_value(expr.expr), expr.width)
-          when BehaviorSignalRef
-            # Check output_values first so that values computed earlier in this
-            # behavior block execution are visible to later assignments
-            mask_value(@output_values[expr.name] || @input_values[expr.name] || 0, expr.width)
-          when BehaviorBinaryOp
-            compute_binary(expr.op, compute_value(expr.left), compute_value(expr.right), expr.width, expr.left.width)
-          when BehaviorUnaryOp
-            compute_unary(expr.op, compute_value(expr.operand), expr.width, expr.operand.width)
-          when BehaviorBitSelect
-            # Handle dynamic index (expr.index can be an expression or integer)
-            idx = expr.index.is_a?(Integer) ? expr.index : compute_value(expr.index)
-            (compute_value(expr.base) >> idx) & 1
-          when BehaviorSlice
-            base_val = compute_value(expr.base)
-            mask = (1 << expr.width) - 1
-            low = [expr.range.begin, expr.range.end].min
-            (base_val >> low) & mask
-          when BehaviorConcat
-            result = 0
-            offset = 0
-            expr.parts.reverse.each do |part|
-              result |= (mask_value(compute_value(part), part.width) << offset)
-              offset += part.width
-            end
-            mask_value(result, expr.width)
-          when BehaviorReplicate
-            base_val = mask_value(compute_value(expr.expr), expr.expr.width)
-            result = 0
-            offset = 0
-            expr.times.times do
-              result |= (base_val << offset)
-              offset += expr.expr.width
-            end
-            mask_value(result, expr.width)
-          when BehaviorConditional
-            cond_val = compute_value(expr.condition)
-            if cond_val != 0
-              mask_value(compute_value(expr.when_true_expr), expr.width)
-            else
-              mask_value(expr.when_false_expr ? compute_value(expr.when_false_expr) : 0, expr.width)
-            end
-          when BehaviorCaseSelect
-            selector_val = compute_value(expr.selector)
-            if expr.cases.key?(selector_val)
-              mask_value(compute_value(expr.cases[selector_val]), expr.width)
-            else
-              mask_value(compute_value(expr.default_val), expr.width)
-            end
-          when BehaviorCaseExpr
-            mask_value(compute_case_value(expr.ir), expr.width)
-          when BehaviorMemoryRead
-            # For simulation, need component reference with memory arrays
-            if @component && @component.respond_to?(:mem_read)
-              addr_val = compute_value(expr.addr)
-              mask_value(@component.mem_read(expr.memory_name, addr_val), expr.width)
-            else
-              0  # No component reference or mem_read not available
-            end
-          when Integer
-            expr
-          else
-            compute_custom_value(expr)
-          end
-        end
-
-        def compute_custom_value(expr)
-          raise "Unknown expression type: #{expr.class}"
-        end
-
-        # Compute case expression value during simulation
-        def compute_case_value(case_ir)
-          selector_val = compute_value_from_ir(case_ir.selector)
-
-          case_ir.cases.each do |values, branch_ir|
-            if values.include?(selector_val)
-              return compute_value_from_ir(branch_ir)
-            end
-          end
-
-          case_ir.default ? compute_value_from_ir(case_ir.default) : 0
-        end
-
-        # Compute IR expression value during simulation
-        def compute_value_from_ir(ir)
-          case ir
-          when RHDL::Codegen::CIRCT::IR::Literal
-            mask_value(ir.value, ir.width)
-          when RHDL::Codegen::CIRCT::IR::Signal
-            mask_value(@input_values[ir.name.to_sym] || @output_values[ir.name.to_sym] || 0, ir.width)
-          when RHDL::Codegen::CIRCT::IR::BinaryOp
-            left = compute_value_from_ir(ir.left)
-            right = compute_value_from_ir(ir.right)
-            compute_binary(ir.op, left, right, ir.width, ir.left.width)
-          when RHDL::Codegen::CIRCT::IR::UnaryOp
-            operand = compute_value_from_ir(ir.operand)
-            compute_unary(ir.op, operand, ir.width, ir.operand.width)
-          when RHDL::Codegen::CIRCT::IR::Slice
-            base = compute_value_from_ir(ir.base)
-            low = [ir.range.begin, ir.range.end].min
-            (base >> low) & ((1 << ir.width) - 1)
-          when RHDL::Codegen::CIRCT::IR::Mux
-            cond = compute_value_from_ir(ir.condition)
-            if cond != 0
-              mask_value(compute_value_from_ir(ir.when_true), ir.width)
-            else
-              mask_value(compute_value_from_ir(ir.when_false), ir.width)
-            end
-          when RHDL::Codegen::CIRCT::IR::Case
-            mask_value(compute_case_value(ir), ir.width)
-          when RHDL::Codegen::CIRCT::IR::Resize
-            mask_value(compute_value_from_ir(ir.expr), ir.width)
-          else
-            0
-          end
-        end
-
-        def compute_binary(op, left, right, width, operand_width = width)
-          mask = (1 << width) - 1
-          result = case op
-          when *Signed::OPS then Signed.evaluate(op, left, right, operand_width) || 0
-          when :& then left & right
-          when :| then left | right
-          when :^ then left ^ right
-          when :+ then left + right
-          when :- then left - right
-          when :* then left * right
-          when :/ then right != 0 ? left / right : 0
-          when :% then right != 0 ? left % right : 0
-          when :<< then left << right
-          when :>> then left >> right
-          when :== then (left == right) ? 1 : 0
-          when :!= then (left != right) ? 1 : 0
-          when :< then (left < right) ? 1 : 0
-          when :> then (left > right) ? 1 : 0
-          when :<= then (left <= right) ? 1 : 0
-          when :>= then (left >= right) ? 1 : 0
-          else
-            raise "Unknown binary operator: #{op}"
-          end
-          result & mask
-        end
-
-        def compute_unary(op, operand, width, operand_width)
-          mask = (1 << width) - 1
-          case op
-          when :~ then (~operand) & mask
-          when :- then (-operand) & mask
-          when :reduce_and then operand == (1 << operand_width) - 1 ? 1 : 0
-          when :reduce_or then operand.zero? ? 0 : 1
-          when :reduce_xor then operand.to_s(2).count('1') & 1
-          else
-            raise "Unknown unary operator: #{op}"
-          end
-        end
-
-        def mask_value(value, width)
-          value & ((1 << width) - 1)
         end
       end
 
@@ -1249,23 +1005,6 @@ module RHDL
         #
         def behavior(**options, &block)
           @_behavior_block = BehaviorBlock.new(block, **options)
-
-          # Define propagate method if this is a Component
-          # BUT only if sequential is NOT defined (sequential handles its own propagate
-          # and will call execute_behavior_for_simulation itself)
-          sequential_block_defined = respond_to?(:sequential_defined?) && sequential_defined?
-          if ancestors.include?(RHDL::Sim::Component) && !sequential_block_defined
-            define_method(:propagate) do
-              # Delegate hierarchical scheduling to Component#propagate_subcomponents
-              # so sibling sequential descendants sample together across module
-              # boundaries. Standalone behavior-only components still execute here.
-              super()
-
-              if @subcomponents.empty?
-                self.class.execute_behavior_for_simulation(self)
-              end
-            end
-          end
         end
 
         def _behavior_block
@@ -1275,43 +1014,6 @@ module RHDL
         # Check if a behavior block is defined
         def behavior_defined?
           !@_behavior_block.nil?
-        end
-
-        # Execute behavior block for simulation
-        def execute_behavior_for_simulation(component)
-          return unless @_behavior_block
-
-          # Gather input values
-          input_values = {}
-          component.inputs.each do |name, wire|
-            input_values[name] = wire.get
-          end
-          # Also include current output values (for combinational outputs derived from sequential state)
-          component.outputs.each do |name, wire|
-            input_values[name] ||= wire.get
-          end
-          # Include internal signals (wires) that connect subcomponents
-          if component.respond_to?(:internal_signals) && component.internal_signals
-            component.internal_signals.each do |name, wire|
-              input_values[name] ||= wire.get
-            end
-          end
-
-          # Create context and evaluate
-          context = component.simulation_context_for(@_behavior_block) do
-            BehaviorContext.new(self, parameters: component.parameter_values)
-          end
-          context.component = component  # Pass component for memory access
-          outputs = context.evaluate_for_simulation(input_values, &@_behavior_block.block)
-
-          # Set output and internal signal values
-          outputs.each do |name, value|
-            if component.outputs[name]
-              component.out_set(name, value)
-            elsif component.internal_signals&.key?(name)
-              component.internal_signals[name].set(value)
-            end
-          end
         end
 
         # Execute behavior block for synthesis - returns IR assigns
@@ -1340,25 +1042,6 @@ module RHDL
               assignment.target.to_dsl_expr,
               assignment.expr.to_dsl_expr
             )
-          end
-        end
-      end
-
-      # Instance methods
-      included do
-        # Override propagate if behavior is defined
-        # IMPORTANT: Must call super first to handle subcomponent propagation
-        # The behavior block is executed as part of propagate_subcomponents (Phase 2)
-        # This ensures proper two-phase semantics for sequential components
-        def propagate
-          # Always call super to handle subcomponent propagation (two-phase for sequential)
-          # The behavior block execution is integrated into propagate_subcomponents
-          super
-
-          # If no subcomponents and behavior is defined, execute behavior directly
-          # (This handles the case of standalone behavior-only components)
-          if @subcomponents.empty? && self.class.behavior_defined?
-            self.class.execute_behavior_for_simulation(self)
           end
         end
       end

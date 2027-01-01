@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative '../../support/signed'
+require 'rhdl/support/signed'
 
 module RHDL
   module Codegen

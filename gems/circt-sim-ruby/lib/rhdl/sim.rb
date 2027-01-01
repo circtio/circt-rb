@@ -1,8 +1,6 @@
-# HDL Simulation Engine
-# Provides the core simulation infrastructure for gate-level and behavior simulation
+# frozen_string_literal: true
 
-require 'rhdl/support/concern'
-require 'rhdl/support/inflections'
+require 'circt/dsl'
 
 # Load simulation components in dependency order
 
@@ -15,9 +13,6 @@ require_relative 'sim/mask_cache'
 # Wire hierarchy (Wire depends on SignalValue, Clock extends Wire)
 require_relative 'sim/wire'
 require_relative 'sim/clock'
-
-# Synthesis expression hierarchy (loaded from synth module)
-require_relative 'synth'
 
 # Simulation proxy hierarchy (OutputProxy extends SignalProxy)
 # Note: ValueProxy, SignalProxy, and OutputProxy have cross-references
@@ -54,34 +49,9 @@ module RHDL
         map.compare_by_identity if map.respond_to?(:compare_by_identity)
         map
       end
-
-      # Canonical gate-level simulation entrypoint.
-      # Lower a verified CIRCT design or an array of wired component instances.
-      # Design ports use the bound top symbol as their instance prefix.
-      def gate_level(components, backend: :interpreter, lanes: 64, name: 'design')
-        require 'rhdl/codegen/netlist/lower'
-        require 'rhdl/sim/native/netlist/simulator'
-
-        backend = normalize_gate_backend(backend)
-        ir = RHDL::Codegen::Netlist::Lower.from_components(components, name: name)
-        RHDL::Sim::Native::Netlist::Simulator.new(
-          ir,
-          backend: backend,
-          lanes: lanes
-        )
-      end
-
-      private
-
-      def normalize_gate_backend(backend)
-        case backend.to_sym
-        when :interpreter, :interpret then :interpreter
-        when :jit then :jit
-        when :compiler, :compile then :compiler
-        else
-          raise ArgumentError, "Unknown backend: #{backend}. Valid: :interpreter, :jit, :compiler"
-        end
-      end
     end
   end
 end
+
+require_relative 'sim/dsl'
+require 'circt/typed/simulation' unless RUBY_ENGINE == 'mruby'

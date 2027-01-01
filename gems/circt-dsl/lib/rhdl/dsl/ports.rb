@@ -120,6 +120,34 @@ module RHDL
           _parameter_defs[name] = default
         end
 
+        def resolve_child_parameters(instance, parent)
+          instance.fetch(:parameters, {}).transform_values do |value|
+            value.is_a?(Symbol) ? parent.fetch(value, value) : value
+          end
+        end
+
+        def resolve_codegen_parameters(parameters)
+          resolved = _parameter_defs.reject { |_, default| default.is_a?(Proc) }.merge(parameters)
+          context = nil
+          _parameter_defs.each do |name, default|
+            next if resolved.key?(name)
+
+            context ||= Object.new
+            resolved.each { |key, value| context.instance_variable_set(:"@#{key}", value) }
+            resolved[name] = context.instance_exec(&default)
+          end
+          resolved.transform_values { |value| copy_parameter_value(value) }
+        end
+
+        def copy_parameter_value(value)
+          case value
+          when String then value.dup
+          when Array then value.map { |item| copy_parameter_value(item) }
+          when Hash then value.transform_values { |item| copy_parameter_value(item) }
+          else value
+          end
+        end
+
         # Resolve a width value at class level using default parameter values
         # For computed (Proc) defaults, evaluates them using other defaults
         def resolve_class_width(width, parameters = {})
@@ -220,68 +248,6 @@ module RHDL
             # New syntax: wire :signal_name, width: 8
             _signal_defs << { name: name, width: width }
           end
-        end
-      end
-
-      # Instance methods
-
-      # A snapshot of the instance bindings, including computed defaults.
-      def parameter_values
-        # mruby ignores blocks passed to Hash#to_h and returns the defaults.
-        values = {}
-        self.class._parameter_defs.each_key do |name|
-          values[name] = instance_variable_get(:"@#{name}")
-        end
-        values
-      end
-
-      # Set parameter values from kwargs or use defaults from class definition
-      # Handles computed defaults (Procs) by evaluating them after simple params are set
-      def setup_parameters(kwargs)
-        # First pass: set non-computed parameters
-        self.class._parameter_defs.each do |name, default|
-          next if default.is_a?(Proc)
-          ivar = :"@#{name}"
-          value = kwargs.fetch(name, default)
-          instance_variable_set(ivar, value)
-        end
-
-        # Second pass: evaluate computed parameters
-        self.class._parameter_defs.each do |name, default|
-          next unless default.is_a?(Proc)
-          ivar = :"@#{name}"
-          # Use kwarg value if provided, otherwise compute from proc
-          value = kwargs.key?(name) ? kwargs[name] : instance_exec(&default)
-          instance_variable_set(ivar, value)
-        end
-      end
-
-      # Resolve a width value - either an Integer or a Symbol referencing a parameter
-      def resolve_width(width)
-        case width
-        when Integer
-          width
-        when Symbol
-          instance_variable_get(:"@#{width}") || 1
-        else
-          1
-        end
-      end
-
-      # Create ports from class-level definitions
-      def setup_ports_from_class_defs
-        self.class.component_port_defs(parameter_values).each do |pd|
-          w = resolve_width(pd[:width])
-          case pd[:direction]
-          when :in
-            input(pd[:name], width: w)
-          when :out
-            output(pd[:name], width: w)
-          end
-        end
-        self.class._signal_defs.each do |sd|
-          w = resolve_width(sd[:width])
-          signal(sd[:name], width: w)
         end
       end
     end

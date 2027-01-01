@@ -1,6 +1,9 @@
 # Enhanced RHDL DSL
 # Ruby-esque block-style syntax for hardware description
 
+require 'circt/namespace'
+require 'rhdl/dsl/loaders'
+
 require 'rhdl/support/concern'
 require 'rhdl/support/class_attribute'
 require 'rhdl/support/inflections'
@@ -11,6 +14,7 @@ module RHDL
 
     # Module/entity mixin for classes
     included do
+      extend InstanceFactory unless RUBY_ENGINE == 'mruby'
       class_attribute :_ports, :_signals, :_constants, :_processes
       class_attribute :_assignments, :_instances, :_generics
 
@@ -149,33 +153,6 @@ module RHDL
         lines.join("\n")
       end
     end
-
-    # Instance methods for runtime simulation
-    def initialize(**generics)
-      @port_values = {}
-      @signal_values = {}
-
-      # Set generics
-      generics.each do |name, value|
-        instance_variable_set("@#{name}", value)
-      end
-
-      # Initialize ports and signals to 0
-      self.class._ports.each { |p| @port_values[p.name] = 0 }
-      self.class._signals.each { |s| @signal_values[s.name] = s.default || 0 }
-    end
-
-    def set_input(name, value)
-      @port_values[name] = value
-    end
-
-    def get_output(name)
-      @port_values[name]
-    end
-
-    def get_signal(name)
-      @signal_values[name]
-    end
   end
 end
 
@@ -229,5 +206,3 @@ require_relative "dsl/behavior"
 require_relative "dsl/sequential"
 require_relative "dsl/memory"
 require_relative "dsl/state_machine"
-
-# Load codegen modules after codegen.rb in the main rhdl.rb.

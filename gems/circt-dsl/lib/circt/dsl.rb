@@ -3,9 +3,9 @@
 require 'circt/namespace'
 require 'rhdl/dsl'
 require 'rhdl/support/inflections'
-require 'circt/core' unless RHDL.minimal_runtime?
-require 'rhdl/dsl/codegen'
-require 'rhdl/sim'
+require 'rhdl/dsl/codegen' unless RUBY_ENGINE == 'mruby'
+require 'rhdl/dsl/component'
+require 'rhdl/dsl/bundle_type'
 require 'rhdl/examples'
 
 module RHDL
@@ -32,7 +32,7 @@ unless RUBY_ENGINE == 'mruby'
   require_relative 'typed/inference'
   require_relative 'typed/validation'
   require_relative 'typed/memory'
-  require_relative 'typed/simulation'
+  require_relative 'typed/port_access'
   require_relative 'typed/component'
   require_relative 'typed/session'
   require_relative 'typed/utilities'
