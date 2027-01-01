@@ -1,7 +1,9 @@
 # circt-sim-ruby
 
 Run hardware declarations directly in Ruby, including IRB. The reference
-simulator depends only on the pure Ruby frontend and support libraries.
+simulator depends only on `circt-dsl` and `circt-support`. See the
+[standalone setup instructions](https://github.com/circtio/circt-rb#start-with-the-ruby-interpreter)
+to install these three gems from a source checkout.
 
 ```sh
 irb -rcirct/sim/ruby
