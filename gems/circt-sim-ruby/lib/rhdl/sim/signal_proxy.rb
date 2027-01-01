@@ -23,7 +23,9 @@ module RHDL
       end
 
       def value
-        @wire.get
+        # Vector elements can be assigned and used in the same behavior
+        # block. Read their pending write just like a named output.
+        @direction == :internal ? @context.assigned_value(@wire) : @wire.get
       end
 
       def /(other)

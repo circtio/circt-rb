@@ -444,7 +444,7 @@ module RHDL
 
       # Get all field values as hash
       def to_h
-        @bundle_inst.fields.transform_values(&:get)
+        @bundle_inst.fields.transform_values { |wire| @context.assigned_value(wire) }
       end
 
       # Check if field exists
