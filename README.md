@@ -68,9 +68,10 @@ To install the reference interpreter locally from this checkout, build
 the support, frontend and simulator gems in dependency order.
 
 ```sh
+out="$(mktemp -d)"
 for name in circt-support circt-dsl circt-sim-ruby; do
-  gem build -C "gems/$name" "$name.gemspec" --output "$PWD/$name.gem"
-  gem install --local --no-document "./$name.gem"
+  (cd "gems/$name" && gem build "$name.gemspec" --output "$out/$name.gem")
+  gem install --local --no-document "$out/$name.gem"
 done
 irb -rcirct/sim/ruby
 ```
@@ -270,8 +271,10 @@ includes `Echo.sv`, the parameter API and an in-memory FIRRTL example.
 ## Select packages
 
 `require 'circt'` loads the SDK, including the built-in simulator adapters.
-Use `circt-dsl` alone to declare and elaborate generators. For compilation,
-add `circt-core` and require `circt/core` before calling `CIRCT.compile`.
+Use `circt-dsl` alone to declare and elaborate generators. Install
+`circt-core` to compile designs. After `require 'circt/dsl'`, the first
+call to `CIRCT.compile` loads the compiler automatically. You can also
+load it explicitly with `require 'circt/core'`.
 Both `CIRCT::Component` and `CIRCT::TypedComponent` support compilation
 without installing the Ruby simulator. For reference simulation, use
 `circt-sim-ruby`. The `:ruby` backend interprets Ruby components directly.
