@@ -296,7 +296,7 @@ module RHDL
           normalized_module = IR::ModuleOp.new(
             name: mod.name,
             ports: mod.ports,
-            nets: dedupe_by_name(mod.nets + extra_nets),
+            nets: mod.nets + extra_nets,
             regs: mod.regs,
             assigns: extra_assigns + normalized_assigns,
             processes: normalized_processes,
@@ -310,7 +310,8 @@ module RHDL
           pruned_module = prune_dead_runtime_assigns_and_signals(
             normalized_module,
             live_assign_targets: live_assign_targets,
-            preserve_assign_targets: live_assign_targets
+            preserve_assign_targets: live_assign_targets,
+            dedupe_nets: true
           )
           collapsed_module = collapse_runtime_alias_assigns(pruned_module)
           hoist_shared_exprs ? hoist_module_shared_exprs(collapsed_module) : collapsed_module
@@ -1709,7 +1710,8 @@ module RHDL
           signal_name.include?('__') || signal_name.include?('.')
         end
 
-        def prune_dead_runtime_assigns_and_signals(mod, live_assign_targets: nil, preserve_assign_targets: nil)
+        def prune_dead_runtime_assigns_and_signals(mod, live_assign_targets: nil, preserve_assign_targets: nil,
+                                                   dedupe_nets: false)
           output_targets = Array(mod.ports)
                            .select { |port| port.direction.to_sym == :out }
                            .map { |port| port.name.to_s }
@@ -1750,7 +1752,10 @@ module RHDL
 
           required_signal_names.merge(sync_read_targets)
 
+          # Liveness depends on names alone. Keep the first declaration only
+          # after discarding unused nets, before collapsing aliases.
           filtered_nets = mod.nets.select { |net| required_signal_names.include?(runtime_name(net.name)) }
+          filtered_nets = dedupe_by_name(filtered_nets) if dedupe_nets
 
           return mod if filtered_assigns.length == mod.assigns.length &&
                         filtered_nets.length == mod.nets.length
