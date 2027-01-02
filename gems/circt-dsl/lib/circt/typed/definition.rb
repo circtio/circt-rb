@@ -52,7 +52,7 @@ module CIRCT
         end
         declare_storage
         declare_instances
-        klass.blocks.each { |block| instance_exec(&block) }
+        klass.blocks.each { |block| evaluate_block(&block) }
         connect_storage
         raise Error, "Unknown instance bindings #{@bindings.keys}" unless @bindings.empty?
         infer_widths
@@ -67,7 +67,20 @@ module CIRCT
         raise e.class, "#{e.message} at #{frame.path}:#{frame.lineno}", e.backtrace
       end
 
+      def evaluate_block(&block)
+        @in_hardware_block = true
+        instance_exec(&block)
+      ensure
+        @in_hardware_block = false
+      end
+
       def param(key) = @params.fetch(key.to_sym)
+      def port_width(key) = self[key].width
+      def input_val(key) = self[key]
+      def output_set(key, value) = connect(self[key], value)
+      def each_bit(value)
+        value.width.times { |i| yield value[i], i }
+      end
       def [](name)
         key = name.to_sym
         return @names[key] if @names.key?(key)
@@ -99,7 +112,7 @@ module CIRCT
         raise Error, "Recursive addition hook at #{origin.join(':')}" if @adding
         @adding = true
         begin
-          owned(@klass.add(lhs, rhs))
+          at_source(origin) { owned(@klass.add(lhs, rhs)) }
         ensure
           @adding = false
         end
@@ -114,15 +127,17 @@ module CIRCT
           raise Error, "Duplicate name #{key}" if @names.key?(key)
           raise Error, "Duplicate flattened port #{key} at #{loc.join(':')}" if @pin_aliases.key?(key)
           @names[key] = value
-          # Private Kernel names such as load and select are common pins.
-          # Keep the original Ruby method for calls that take arguments.
-          if Kernel.private_instance_methods.include?(key)
-            define_singleton_method(key) do |*args, &block|
-              args.empty? && !block ? @names.fetch(key) : super(*args, &block)
+          # Pins such as load, freeze and add can shadow Ruby or DSL methods.
+          # Only the bare name inside generator code denotes the signal.
+          if !%i[clock reset].include?(key) && (Definition.method_defined?(key) || Definition.private_method_defined?(key))
+            define_singleton_method(key) do |*args, **options, &block|
+              return @names.fetch(key) if @in_hardware_block && args.empty? && options.empty? && !block
+              super(*args, **options, &block)
             end
           end
         end
-        @items << item.merge(loc: loc)
+        item[:loc] = loc
+        @items << item
         @unsized[id] = type if %i[input output reg wire].include?(item[:op]) && !type.width
         @types << type
         @values << value
@@ -239,6 +254,10 @@ module CIRCT
         unless type || value.is_a?(Integer) || value.equal?(true) || value.equal?(false)
           raise Error, "Expected a two-state integer or boolean, got #{value.inspect} at #{origin.join(':')}"
         end
+        if !type && signed.nil? && width && value.is_a?(Integer)
+          type = uint(width)
+          value = type.cast(value)
+        end
         type ||= if value.equal?(true) || value.equal?(false)
                    bool
                  elsif signed || (signed.nil? && value.negative?)
@@ -267,8 +286,11 @@ module CIRCT
 
       def coerce_value(value, hint = nil, exact: false)
         return owned(value) if value.is_a?(Value)
-        if hint && (hint.aggregate? || exact || %i[bool enum].include?(hint.kind))
+        if hint && (hint.aggregate? || exact || hint.kind == :enum || (hint.kind == :bool && [0, 1, true, false].include?(value)))
           return lit(value, type: hint)
+        end
+        if hint && !hint.signed? && value.is_a?(Integer) && value.negative?
+          return lit(value, width: [value.bit_length, 1].max)
         end
         lit(value, signed: hint&.signed?)
       end
@@ -279,8 +301,10 @@ module CIRCT
         add(type, **expr)
       end
 
-      def local(name, value)
-        add(owned(value).type, op: :node, arg: value.id, name: name.to_sym)
+      def local(name, value, width: nil)
+        value = value.is_a?(Value) ? owned(value) : lit(value, width: width || (@sequential ? 8 : nil))
+        value = value.resize(width) if width
+        add(value.type, op: :node, arg: value.id, name: name.to_sym)
       end
 
       def select_member(value, key)

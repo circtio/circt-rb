@@ -18,7 +18,17 @@ module CIRCT
       def signed? = type.signed?
       def inspect = "#{owner.name}.#{owner.items[root][:name] || root}#{path.map { |k| "[#{k}]" }.join} (#{type.inspect})"
 
-      def <=(rhs) = owner.connect(self, rhs)
+      def <=(rhs)
+        return le(rhs) if direction == :source && type.integer?
+        owner.connect(self, rhs)
+      end
+
+      def []=(key, rhs)
+        owner.connect(self[key], rhs)
+      end
+
+      def concat(*args) = owner.cat(self, *args)
+      def replicate(times) = owner.fill(times, self)
       def connect(rhs, mode: :bulk, **options) = owner.connect(self, rhs, mode: mode, strict: true, **options)
       def invalidate = owner.invalidate(self)
       def fire = type.fields&.key?(:ready) ? self[:ready] & self[:valid] : self[:valid]
@@ -109,12 +119,44 @@ module CIRCT
           return reinterpret(prim(op, uint, rhs)) if %i[and or xor].include?(op)
           wrap = %i[add_wrap sub_wrap].include?(op)
           value = prim(op, signed? ? sint : uint, rhs, signed: signed? && wrap)
+          return value.resize(width) if op == :rem && !signed? && type.width
           op == :sub && !signed? ? value.as_uint : value
         end
       end
 
-      def <<(amount) = shift(amount, true)
-      def >>(amount) = shift(amount, false)
+      alias ule le
+      alias uge >=
+
+      # Fixed-width arithmetic interprets both operands as bit patterns at
+      # the left operand's width. Shift amounts remain unsigned and uncut.
+      {slt: :<, sle: :le, sgt: :>, sge: :>=, divs: :/, mods: :%}.each do |method, operator|
+        define_method(method) do |rhs|
+          bits = rhs.is_a?(Value) ? rhs.as_uint.resize(width) : owner.lit(rhs, width: width)
+          result = as_sint.public_send(operator, bits.as_sint)
+          %i[divs mods].include?(method) ? result.resize(width).as_uint : result
+        end
+      end
+
+      def shrs(amount) = (as_sint >> amount).as_uint
+
+      def <<(amount)
+        if amount.is_a?(Value)
+          raise Error, 'Shift count must be unsigned' unless %i[uint bool].include?(amount.type.kind)
+          return prim(:dshlw, signed? ? sint : uint, amount)
+        end
+        return shift_left_full(amount) unless type.width
+        return owner.lit(0, type: type) if amount.is_a?(Integer) && amount >= width
+        shift_left_full(amount).resize(width)
+      end
+
+      def >>(amount)
+        return shift_right_narrow(amount) if amount.is_a?(Value) || !type.width
+        result = shift_right_narrow(amount)
+        result.resize(width)
+      end
+
+      def shift_left_full(amount) = shift(amount, true)
+      def shift_right_narrow(amount) = shift(amount, false)
 
       def shift(amount, left)
         if amount.is_a?(Value)
@@ -132,10 +174,11 @@ module CIRCT
         prim(:pad, signed? ? sint : uint, params: [n])
       end
 
-      def resize(n)
+      def resize(n, signed: signed?)
         raise Error, 'Invalid resize' unless n.is_a?(Integer) && n >= (signed? ? 1 : 0)
         return owner.lit(0, width: 0) if n.zero?
         return reinterpret(pad(n).bits(n - 1, 0)) unless type.width
+        return as_sint.resize(n).as_uint if n > width && signed && !signed?
         return pad(n) if n >= width
         reinterpret(bits(n - 1, 0))
       end
@@ -163,8 +206,9 @@ module CIRCT
         return owner.select_member(self, key) if type.aggregate?
         return bits(key, low) if low
         if key.is_a?(Range)
-          high, low = [key.begin, key.end].minmax.reverse
-          return bits(key.exclude_end? ? high - 1 : high, low)
+          key = RHDL::DSL::BitRange.normalize(key)
+          low, high = [key.begin, key.end].minmax
+          return bits(high, low)
         end
         return (as_uint >> key)[0] if key.is_a?(Value)
 

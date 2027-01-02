@@ -207,7 +207,7 @@ module CIRCT
         width ||= 1 << owned(index).width
         raise Error, 'Invalid one-hot width' unless width.between?(0, Type::MAX_WIDTH)
         return lit(width, width: width) if width <= 1
-        (lit(1) << index.resize(log2_ceil(width))).resize(width)
+        lit(1).shift_left_full(index.resize(log2_ceil(width))).resize(width)
       end
 
       def oh_to_uint(value)
@@ -279,7 +279,7 @@ module CIRCT
             next group if group.size != 3
             a, b, c = group
             carry = (a & b) | (b & c) | (a & c)
-            [a ^ b ^ c, (carry << 1).resize(width)]
+            [a ^ b ^ c, carry.shift_left_full(1).resize(width)]
           end
         end
         rows << lit(0, width: 0) if rows.size == 1
@@ -296,7 +296,7 @@ module CIRCT
       def implies(other) = !as_bool | owner.coerce_value(other, bool).as_bool
       def bit_set(index, enabled)
         raise Error, 'bit_set requires unsigned data' unless %i[bool uint].include?(type.kind)
-        bit = owner.lit(1, width: 1) << index
+        bit = owner.lit(1, width: 1).shift_left_full(index)
         owner.mux(owner.coerce_value(enabled, bool), self | bit, ~(~self | bit))
       end
 

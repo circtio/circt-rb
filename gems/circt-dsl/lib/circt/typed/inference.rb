@@ -101,7 +101,7 @@ module CIRCT
         when :pad then [a, n].max
         when :tail then [a - n, 0].max
         when :cvt then first.signed? ? a : a + 1
-        when :asUInt, :asSInt, :dshr, :not then a
+        when :asUInt, :asSInt, :dshr, :dshlw, :not then a
         when :mux then [b, c].max
         end
       end

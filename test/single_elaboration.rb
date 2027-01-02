@@ -119,7 +119,42 @@ module SingleElaboration
     reject(/instance|binding/i) { board.elaborate(bindings: {missing: stub}) }
   end
 
+  def arithmetic
+    dut = Class.new(CIRCT::Component) do
+      input :a, width: 8
+      input :by, width: 32
+      input :b, width: 8, type: :sint
+      wire :add, width: 8
+      wire :freeze, width: 8
+      output :fixed, width: 8
+      output :joined, width: 16
+      output :neg, width: 8
+      output :signed, width: 8
+      output :small
+      output :held
+      output :rev, width: 3
+      behavior do
+        add <= a + 1
+        freeze <= a + 2
+        shifted = local(:wide_shift, a << by)
+        fixed <= shifted >> 1
+        signed <= b.as_uint.shrs(by)
+        neg <= lit(-2, width: 8)
+        small <= (a <= 7)
+        held <= a.slt(0)
+        rev <= a[3...0]
+        joined <= cat(add, freeze)
+      end
+    end.elaborate
+    raise 'Dynamic left shift width' unless dut[:wide_shift].width == 8
+    raise 'Dynamic left shift expanded' unless dut.items.any? { |i| i[:name] == :dshlw }
+    raise 'Lost unsigned mask' unless dut.items.any? { |i| i[:op] == :literal && i[:value] == '254' }
+    raise 'Descending slice endpoints' unless dut.items.any? { |i| i[:name] == :bits && i[:params] == [3, 1] }
+    raise 'Lost user location' unless dut.items.all? { |i| i[:loc][0].end_with?('single_elaboration.rb') }
+  end
+
   def check
+    arithmetic
     hierarchy
     aggregates
     callback = Class.new(CIRCT::Component) do
