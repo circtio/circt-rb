@@ -63,6 +63,7 @@ module CIRCT
         @ordered, @positions, @unwritten_reads = {}, {}, {}
         klass.blocks.each { |block| evaluate_block(&block) }
         @ordered = @positions = @unwritten_reads = nil
+        finish_state if @edge_writes
         finish_latches
         connect_storage
         # Existing class-level unsigned pins and wires are tied low when

@@ -7,21 +7,51 @@ module CIRCT
       # The named output or wire is the read side, including inside other
       # clocked blocks. Each occurrence of an instance has its own frame.
       def declare_state
-        @state_owners, @clock_pins = {}, {}
-        @klass._sequential_blocks.each do |edge|
+        @state_owners, @edge_writes = {}, []
+        @klass._sequential_blocks.each_with_index do |edge, index|
           @sequential = edge
-          at_source(edge.block.source_location) { select_edge(edge) }
+          @edge_writes << []
           evaluate_block(&edge.block)
+          (edge.reset_values.keys | edge.initial_values.keys).each do |key|
+            reserve_state(self[key], index, edge.block.source_location)
+          end
+        end
+      ensure
+        @sequential = nil
+      end
+
+      # FIRRTL register declarations must be ordered before consumers of
+      # the clocks or resets they generate. Resolve only write destinations
+      # here. The blocks and their operand values were built exactly once,
+      # in source order, with aliases and combinational logic now available.
+      def finish_state
+        @clock_pins = {}
+        ordered_edges.each do |index|
+          edge = @sequential = @klass._sequential_blocks[index]
+          at_source(edge.block.source_location) { select_edge(edge) }
+          @edge_writes[index].each do |statement, guards|
+            dst = @values[statement[:dst]]
+            src = @values[statement[:src]]
+            state = state_for(@values[dst.root], statement[:loc])
+            state = dst.path.reduce(state, :[])
+            if @active_reset && !@items[state.root][:init]
+              src = at_source(statement[:loc]) { typed_mux(@active_reset, state, src) }
+            end
+            constrain(state.root, state.path, src.type)
+            statement[:dst], statement[:src] = state.id, src.id
+            (@drivers[state.root] ||= []) << [state.path, guards, src.id, statement[:loc]]
+          end
           at_source(edge.block.source_location) do
             (edge.reset_values.keys | edge.initial_values.keys).each do |key|
               next if @state_registers.key?(key)
-              storage = state_for(self[key], origin)
-              assign(storage, storage)
+              state = state_for(self[key], origin)
+              assign(state, state)
             end
           end
         end
       ensure
-        @sequential = @edge_clock = @edge_reset = @active_reset = @state_owners = @clock_pins = nil
+        @sequential = @edge_clock = @edge_reset = @active_reset = nil
+        @clock_pins = @state_owners = @edge_writes = nil
       end
 
       def finish_latches
@@ -44,28 +74,77 @@ module CIRCT
         @edge_reset = edge.reset_kind == :async ? @active_reset.as_async_reset : @active_reset
       end
 
-      def clocked_write(dst, src, loc)
-        state = state_for(@values[dst.root], loc)
-        state = dst.path.reduce(state, :[])
-        if @active_reset && !@items[state.root][:init]
-          src = typed_mux(@active_reset, state, src)
+      def reserve_state(dst, index, loc)
+        previous = @state_owners[dst.root]
+        if previous && previous != index
+          key = @items[dst.root][:name]
+          raise Error, "Multiple clocked blocks drive #{key} at #{loc.join(':')}"
         end
-        constrain(state.root, state.path, src.type)
-        record_driver(state, src.id, loc)
-        @current << {op: :connect, dst: state.id, src: src.id, loc: loc}
+        @state_owners[dst.root] = index
+      end
+
+      def clocked_write(dst, src, loc)
+        reserve_state(dst, @edge_writes.size - 1, loc)
+        statement = {op: :connect, dst: dst.id, src: src.id, loc: loc}
+        @edge_writes.last << [statement, @branches]
+        @current << statement
+      end
+
+      def ordered_edges
+        edges = @klass._sequential_blocks
+        return [0] if edges.one?
+        sources, order, marks = {}, [], {}
+        edges.each_index do |first|
+          pending = [[first, false]]
+          until pending.empty?
+            index, ready = pending.pop
+            next if marks[index] == :done
+            if ready
+              marks[index] = :done
+              order << index
+              next
+            end
+            edge = edges[index]
+            raise Error, "Cyclic clock dependency at #{edge.block.source_location.join(':')}" if marks.key?(index)
+            marks[index] = :started
+            pending << [index, true]
+            [edge.clock, edge.reset].compact.each do |key|
+              dependencies = sources[key] ||= producer_edges(self[key].id)
+              dependencies.each { |i| pending << [i, false] unless i == index }
+            end
+          end
+        end
+        order
+      end
+
+      def producer_edges(signal)
+        seen, pending, edges = {}, [signal], []
+        until pending.empty?
+          id = pending.pop
+          next if seen[id]
+          seen[id] = true
+          if @state_owners.key?(id)
+            edges << @state_owners[id]
+            next
+          end
+          item = @items[id]
+          case item[:op]
+          when :prim then pending.concat(item[:args])
+          when :node, :at, :field, :index then pending << item[:arg]
+          when :output, :wire
+            @drivers.fetch(id, []).each do |_, guards, src|
+              pending << src if src
+              guards.each { |guard, _| pending << guard }
+            end
+          end
+        end
+        edges.uniq
       end
 
       def state_for(signal, loc)
         key = @items[signal.root][:name]
-        if @state_registers.key?(key)
-          unless @state_owners[key].equal?(@sequential)
-            raise Error, "Multiple clocked blocks drive #{key} at #{loc.join(':')}"
-          end
-          return @state_registers[key]
-        end
-
+        return @state_registers.fetch(key) if @state_registers.key?(key)
         raise Error, "Cannot drive read-only #{key}" if signal.direction == :source
-        @state_owners[key] = @sequential
         options = {clock: @edge_clock, loc: loc}
         if @edge_reset && @sequential.reset_values.key?(key)
           options[:reset] = @edge_reset

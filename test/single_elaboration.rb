@@ -229,7 +229,35 @@ module SingleElaboration
     raise 'Wrong clock type' unless dut.types[q[:clock]].kind == :clock
   end
 
+  def derived_edges
+    order = []
+    dut = Class.new(CIRCT::Component) do
+      input :clk
+      input :d
+      wire :internal_clock
+      output :relay
+      output :next_clock
+      output :q
+      sequential(clock: :internal_clock) do
+        order << 1
+        q <= d
+      end
+      sequential(clock: :relay) do
+        order << 2
+        next_clock <= d
+      end
+      sequential(clock: :clk) do
+        order << 3
+        relay <= d
+      end
+      behavior { internal_clock <= next_clock }
+    end.elaborate
+    raise 'Replayed clock generators' unless order == [1, 2, 3]
+    raise 'Generated clock order' unless dut.state_registers.keys == %i[relay next_clock q]
+  end
+
   def check
+    derived_edges
     state
     choices
     arithmetic

@@ -40,7 +40,7 @@ module CIRCT
         end
         # A clocked output is already driven by its state. The common
         # self-alias in a behavior block must not replace that driver.
-        if @ordered && dst.equal?(src) && @state_registers.key?(@items[dst.root][:name])
+        if @ordered && dst.equal?(src) && @state_owners&.key?(dst.root)
           return
         end
         if @ordered && dst.root < @ordered_limit
