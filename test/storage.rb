@@ -43,11 +43,13 @@ one.poke(:addr, 1).expect(:comb, 42)
 
 class ConcurrentWriters < CIRCT::Component
   clocked!
+  parameter :initialized, default: false
   input :address, width: 2
   input :words, type: vec(3, uint(8))
   output :result, width: 8
   behavior do
-    bank = memory(:bank, uint(8), depth: 4)
+    image = param(:initialized) ? [4, 5, 6, 7] : nil
+    bank = memory(:bank, uint(8), depth: 4, initial: image)
     3.times { |i| bank.write(address, words[i]) }
     result <= bank.read(address)
   end
@@ -63,4 +65,10 @@ rescue CIRCT::Typed::UnknownValue
   # No single word represents the three simultaneous writes.
 end
 bank.poke(:words, [5, 5, 5]).step.expect(:result, 5)
+
+# Initialized storage is a vector register with source-ordered updates.
+image = ConcurrentWriters.new(initialized: true)
+image.poke(:address, 2).expect(:result, 6)
+image.poke(:words, [3, 9, 1]).step.expect(:result, 1)
+image.poke(:address, 1).expect(:result, 5)
 puts 'Checked memory declaration, collision timing, hold, wide address guards, table defaults and independent frames.'

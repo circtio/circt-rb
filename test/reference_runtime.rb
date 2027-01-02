@@ -115,13 +115,47 @@ end
 
 abort 'Declared designs started simulation' if defined?(CIRCT::Sim::Simulator)
 decoder = Decoder.new
+events = []
+decoder.outputs.fetch(:y).on_change { |value| events << value.to_i }
 decoder.set_input(:a, 6)
+raise 'A direct read returned a stale output' unless decoder.get_output(:y) == 12
+raise 'A direct read advanced the simulation' unless decoder.cycle.zero? && events.empty?
 [[12, 1, 12], [12, 1, 6], [9, 0, 0], [0, 0, 0]].each_with_index do |values, index|
   decoder.set_input(:sel, index)
   decoder.propagate
   observed = %i[y valid priority].map { |port| decoder.get_output(port) }
   raise 'Incorrect branch result' unless observed == values
 end
+raise 'A direct read consumed a wire event' unless events == [12, 9, 0]
+
+class PriorityRead < CIRCT::Component
+  clocked!
+  input :index, width: 12
+  output :value, width: 12
+  output :saved, width: 12
+  output :negative, type: sint(4)
+  behavior do
+    q = reg(:q, uint(12), preset: 13)
+    q <= index
+    saved <= q
+    negative <= lit(-1, type: sint(4))
+    choice = lit(0, width: 12)
+    3072.times { |i| choice = mux(index == i, lit(i + 1, width: 12), choice) }
+    value <= choice
+  end
+end
+
+priority = PriorityRead.new
+raise 'The preset was hidden before propagation' unless priority.get_output(:saved) == 13
+raise 'A direct read lost the signed bit pattern' unless priority.get_output(:negative) == 15 && priority.peek(:negative) == -1
+{ 0 => 1, 3071 => 3072, 3072 => 0 }.each do |input, expected|
+  priority.set_input(:index, input)
+  raise 'Incorrect priority-chain result' unless priority.get_output(:value) == expected
+end
+priority.set_input(:clock, 1)
+raise 'A direct read consumed the clock edge' unless priority.get_output(:saved) == 13
+priority.propagate
+raise 'The pending clock edge was lost' unless priority.get_output(:saved) == 3072
 
 ram = EnabledMemory.new
 tick(ram, addr: 1, enable: 1, write: 1, data: 9)

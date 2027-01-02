@@ -195,13 +195,40 @@ module CIRCT
         hold
       end
 
+      # An imported case statement can have thousands of priority arms.
+      # Follow only the selected branches. Cast and memoize each result on
+      # the way back so shared subexpressions retain their own widths.
+      def read_mux_chain(id)
+        pending = []
+        until @memo.key?(id) || @busy.key?(id)
+          branch = item(id)
+          break unless branch[:op] == :prim && branch[:name] == :mux
+
+          pending << id
+          @busy[id] = true
+          condition, high, low = branch[:args]
+          select = read(condition)
+          id = select.nil? ? nil : (select == 1 ? high : low)
+          break unless id
+        end
+        value = id && read(id)
+        pending.reverse_each do |node|
+          value = type(node).cast(value)
+          @memo[node] = value
+        end
+        value
+      ensure
+        pending.each { |node| @busy.delete(node) }
+      end
+
       def primitive(expr)
         op = expr[:name]
         left, right, other = expr[:args]
         a = read(left)
         if op == :mux
           return if a.nil?
-          return read(a == 1 ? right : other)
+          selected = a == 1 ? right : other
+          return item(selected)[:name] == :mux ? read_mux_chain(selected) : read(selected)
         end
         b = right && read(right)
         return 0 if op == :and && (a == 0 || b == 0)
@@ -259,9 +286,9 @@ module CIRCT
           next unless addr && addr < item(mem)[:depth]
           key = [mem, addr]
           data = type(mem).cast(read(port[:data]))
-          # A word shared by all writers is independent of port ordering.
-          # A conflict stays unknown even if a later port repeats one value.
-          writes[key] = writes.fetch(key, data) == data ? data : nil
+          # Initialized banks lower to vector registers with ordered writes.
+          # Independent physical RAM ports must agree on a shared word.
+          writes[key] = (item(mem)[:initial] || writes.fetch(key, data) == data) ? data : nil
         end
         @reads.each do |id|
           port = item(id)

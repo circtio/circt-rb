@@ -24,7 +24,7 @@ module CIRCT
       @frame = frame || Typed::Frame.new(definition)
       @frame.component = self
       @inputs, @outputs, @internal_signals, @subcomponents = {}, {}, {}, {}
-      @output_pins = []
+      @output_pins = {}
       # Parameters belong to the definition. A generator may legitimately
       # call its parameters inputs, outputs or cycle.
       definition.ports.each do |key, port|
@@ -39,7 +39,8 @@ module CIRCT
               @frame.drive(port.id, path, leaf.cast(value.to_i))
             end
           else
-            @output_pins << [output(pin, width: leaf.width), port.id, path]
+            wire = output(pin, width: leaf.width)
+            @output_pins[pin] = [wire, port.id, path] if definition.drivers.key?(port.id)
           end
         end
       end
@@ -96,7 +97,17 @@ module CIRCT
 
     def backend = :ruby
     def set_input(pin, value) = @inputs.fetch(pin).set(value)
-    def get_output(pin) = @outputs.fetch(pin).get
+
+    # A direct read can see a preset or a new combinational result before
+    # the first sample. Keep wire snapshots for the event-driven scheduler.
+    def get_output(pin)
+      entry = @output_pins[pin]
+      return @outputs.fetch(pin).get unless entry
+
+      wire, id, path = entry
+      (@frame.read(id, path) || 0) & ((1 << wire.width) - 1)
+    end
+
     def in_val(pin) = @inputs.fetch(pin).get
     def out_set(pin, value) = (@outputs[pin] || @internal_signals.fetch(pin)).set(value)
     def read_reg(key) = @frame.register(key)
@@ -146,7 +157,7 @@ module CIRCT
       changes.each(&:call)
       @frame.clear
       @cycle += 1 if commit
-      @output_pins.each do |wire, id, path|
+      @output_pins.each_value do |wire, id, path|
         wire.set(@frame.read(id, path) || 0)
       end
       @frame.observers.each(&:refresh)
