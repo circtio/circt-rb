@@ -6,6 +6,25 @@ permissions:
   contents: read
 
 jobs:
+  graph-vectors:
+    name: Compiler-free graph vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Verify every vector and reproduce it without tools on PATH
+        run: |
+          ruby_bin=$(ruby --disable-gems -rrbconfig -e 'print RbConfig.ruby')
+          ruby --disable-gems test/graph_vectors.rb > "$RUNNER_TEMP/reference.json"
+          cd "$RUNNER_TEMP"
+          PATH="" "$ruby_bin" --disable-gems "$GITHUB_WORKSPACE/test/graph_vectors.rb" > replay.json
+          cmp reference.json replay.json
+
   packages:
     runs-on: ubuntu-latest
     timeout-minutes: 10
