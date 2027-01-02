@@ -78,20 +78,29 @@ module CIRCT
       end
 
       def sample(commit)
-        @cache = @session.run(inputs: @pending, commit: commit, outputs: @outputs)
+        if commit && !@monitors.empty?
+          # A generated clock can change as a result of this very edge.
+          # Inspect it before the edge and the captured predicate and
+          # arguments after the edge, together in one native request.
+          clocks, @cache = @session.vectors([
+            {inputs: @pending, outputs: @levels.keys},
+            {commit: true, outputs: @outputs}
+          ])
+        else
+          clocks = @cache = @session.run(inputs: @pending, commit: commit, outputs: @outputs)
+        end
         @pending.clear
         return [] if @monitors.empty?
 
-        # native_graph projects captured predicates and payloads on output
-        # pins, so event reporting uses the values sampled before the edge.
-        levels = {}
         events = @monitors.filter_map do |event|
           clock, enable, *data = event[:pins].map { |pin, _| pin.to_s }
-          level = levels[clock] = @cache.fetch(clock)
-          next unless commit && level == 1 && @levels.fetch(clock) == 0 && @cache.fetch(enable) == 1
+          next unless commit && clocks.fetch(clock) == 1 && @levels.fetch(clock) == 0 && @cache.fetch(enable) == 1
           [event, data.map { |key| @cache.fetch(key) }]
         end
-        levels.each { |clock, value| @levels[clock] = value if commit || value == 0 }
+        @levels.each_key do |clock|
+          value = clocks.fetch(clock)
+          @levels[clock] = value if commit || value == 0
+        end
         events
       end
 

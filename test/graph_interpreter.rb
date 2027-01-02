@@ -25,6 +25,21 @@ module GraphInterpreterTest
     attr_reader :bank
   end
 
+  class GeneratedClock < CIRCT::Component
+    clocked!
+    input :valid, bool
+    output :count, uint(4)
+    behavior do
+      divider = reg(:divider, bool, preset: 0)
+      divider <= !divider
+      generated = divider.as_clock
+      n = reg(:n, uint(4), preset: 0, clock: generated)
+      n <= n.add_wrap(1)
+      count <= n
+      cover(valid, name: :active, clock: generated, disable: false)
+    end
+  end
+
   module_function
 
   def reject(error)
@@ -128,6 +143,18 @@ module GraphInterpreterTest
     arithmetic.simulate(backend: :ruby) { |dut| raise unless dut.backend == :ruby }
   end
 
+  def generated_clock
+    %i[ruby graph].each do |backend|
+      GeneratedClock.elaborate.simulate(backend: backend) do |dut|
+        dut.poke(:valid, 1)
+        [0, 0, 1, 1, 1, 1, 2, 2].each_with_index do |count, tick|
+          dut.poke(:clock, tick % 2).commit.expect(:count, count)
+          raise "#{backend} delayed generated-clock coverage at #{tick}" unless dut.coverage['active'] == count
+        end
+      end
+    end
+  end
+
   def classic
     dut = Classic.new
     raise unless dut.backend == :graph && dut.read_reg(:q) == 19 && dut.storage_snapshot.nil?
@@ -156,6 +183,7 @@ end
 vectors = GraphInterpreterTest.replay
 GraphInterpreterTest.handles
 GraphInterpreterTest.hardware
+GraphInterpreterTest.generated_clock
 GraphInterpreterTest.classic
 abort 'Graph interpreter loaded a compiler or compiled backend' if defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
 puts "Verified #{vectors} graph vectors, raw graph handles and Ruby components."
