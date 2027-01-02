@@ -1,19 +1,12 @@
 # frozen_string_literal: true
 
-module RHDL
-  module DSL
-    def self.included(base)
-      base.extend(InstanceFactory, CIRCT::Typed::Types)
-      base.include(Ports, Structure, Behavior, Sequential, Memory, StateMachine, Vec, Bundle)
-    end
-  end
-end
-
 module CIRCT
   DSL = RHDL::DSL
 
   class Component
-    include DSL
+    extend DSL::InstanceFactory, Typed::Types
+    include DSL::Ports, DSL::Structure, DSL::Behavior, DSL::Sequential,
+            DSL::Memory, DSL::StateMachine, DSL::Vec, DSL::Bundle
     include Typed::PortAccess
   end
 

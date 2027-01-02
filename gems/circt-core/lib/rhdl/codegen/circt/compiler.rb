@@ -15,6 +15,9 @@ module RHDL
           @emitters = {}
           register(:ruby) do |component, top:, fresh: false, **options|
             if component.is_a?(Class)
+              unless defined?(::CIRCT::Component) && component < ::CIRCT::Component
+                raise FrontendError, 'Expected a Ruby component derived from CIRCT::Component'
+              end
               component.to_circt_design(top_name: top, fresh: fresh, **options)
             else
               raise FrontendError, 'An elaborated instance has fixed parameters' unless options.empty?

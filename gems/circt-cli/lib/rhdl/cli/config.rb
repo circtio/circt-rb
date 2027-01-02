@@ -89,7 +89,6 @@ module RHDL
           'gates/not_gate' => -> { RHDL::HDL::NotGate.new('not_gate') },
           'gates/buffer' => -> { RHDL::HDL::Buffer.new('buffer') },
           'gates/and_gate' => -> { RHDL::HDL::AndGate.new('and_gate') },
-          'gates/and_gate_3input' => -> { RHDL::HDL::AndGate.new('and_gate_3in', inputs: 3) },
           'gates/or_gate' => -> { RHDL::HDL::OrGate.new('or_gate') },
           'gates/nand_gate' => -> { RHDL::HDL::NandGate.new('nand_gate') },
           'gates/nor_gate' => -> { RHDL::HDL::NorGate.new('nor_gate') },
@@ -110,8 +109,8 @@ module RHDL
           'sequential/sr_latch' => -> { RHDL::HDL::SRLatch.new('sr_latch') },
           'sequential/register_8bit' => -> { RHDL::HDL::Register.new('reg8', width: 8) },
           'sequential/register_16bit' => -> { RHDL::HDL::Register.new('reg16', width: 16) },
-          'sequential/register_load' => -> { RHDL::HDL::RegisterLoad.new('reg_load', width: 8) },
-          'sequential/shift_register' => -> { RHDL::HDL::ShiftRegister.new('shift_reg', width: 8) },
+          'sequential/register_load' => -> { RHDL::HDL::RegisterLoad.new('reg_load') },
+          'sequential/shift_register' => -> { RHDL::HDL::ShiftRegister.new('shift_reg') },
           'sequential/counter' => -> { RHDL::HDL::Counter.new('counter') },
           'sequential/program_counter' => -> { RHDL::HDL::ProgramCounter.new('pc', width: 16) },
           'sequential/stack_pointer' => -> { RHDL::HDL::StackPointer.new('sp', width: 8) },
@@ -142,19 +141,18 @@ module RHDL
           'combinational/zero_detect' => -> { RHDL::HDL::ZeroDetect.new('zero_det', width: 8) },
           'combinational/sign_extend' => -> { RHDL::HDL::SignExtend.new('sext', in_width: 8, out_width: 16) },
           'combinational/zero_extend' => -> { RHDL::HDL::ZeroExtend.new('zext', in_width: 8, out_width: 16) },
-          'combinational/barrel_shifter' => -> { RHDL::HDL::BarrelShifter.new('barrel', width: 8) },
+          'combinational/barrel_shifter' => -> { RHDL::HDL::BarrelShifter.new('barrel') },
           'combinational/bit_reverse' => -> { RHDL::HDL::BitReverse.new('bitrev', width: 8) },
           'combinational/popcount' => -> { RHDL::HDL::PopCount.new('popcount', width: 8) },
           'combinational/lzcount' => -> { RHDL::HDL::LZCount.new('lzcount', width: 8) },
 
           # Memory
-          'memory/ram' => -> { RHDL::HDL::RAM.new('ram', data_width: 8, addr_width: 8) },
-          'memory/ram_64k' => -> { RHDL::HDL::RAM.new('ram64k', data_width: 8, addr_width: 16) },
-          'memory/dual_port_ram' => -> { RHDL::HDL::DualPortRAM.new('dpram', data_width: 8, addr_width: 8) },
-          'memory/rom' => -> { RHDL::HDL::ROM.new('rom', data_width: 8, addr_width: 8) },
-          'memory/register_file' => -> { RHDL::HDL::RegisterFile.new('regfile', num_regs: 8, data_width: 8) },
-          'memory/stack' => -> { RHDL::HDL::Stack.new('stack', data_width: 8, depth: 16) },
-          'memory/fifo' => -> { RHDL::HDL::FIFO.new('fifo', data_width: 8, depth: 16) },
+          'memory/ram' => -> { RHDL::HDL::RAM.new('ram') },
+          'memory/dual_port_ram' => -> { RHDL::HDL::DualPortRAM.new('dpram') },
+          'memory/rom' => -> { RHDL::HDL::ROM.new('rom') },
+          'memory/register_file' => -> { RHDL::HDL::RegisterFile.new('regfile') },
+          'memory/stack' => -> { RHDL::HDL::Stack.new('stack') },
+          'memory/fifo' => -> { RHDL::HDL::FIFO.new('fifo') },
 
           **cpu_components
         }.freeze
@@ -162,7 +160,7 @@ module RHDL
 
       # Components that support gate-level lowering for diagrams
       GATE_LEVEL_COMPONENTS = %w[
-        gates/not_gate gates/buffer gates/and_gate gates/and_gate_3input
+        gates/not_gate gates/buffer gates/and_gate
         gates/or_gate gates/xor_gate
         gates/bitwise_and gates/bitwise_or gates/bitwise_xor
         sequential/d_flipflop sequential/d_flipflop_async
@@ -172,68 +170,22 @@ module RHDL
 
       # All components that support gate-level synthesis
       def self.gate_synth_components
-        @gate_synth_components ||= {
-          # Gates
-          'gates/not_gate' => -> { RHDL::HDL::NotGate.new('not_gate') },
-          'gates/buffer' => -> { RHDL::HDL::Buffer.new('buffer') },
-          'gates/and_gate' => -> { RHDL::HDL::AndGate.new('and_gate') },
-          'gates/or_gate' => -> { RHDL::HDL::OrGate.new('or_gate') },
-          'gates/xor_gate' => -> { RHDL::HDL::XorGate.new('xor_gate') },
-          'gates/nand_gate' => -> { RHDL::HDL::NandGate.new('nand_gate') },
-          'gates/nor_gate' => -> { RHDL::HDL::NorGate.new('nor_gate') },
-          'gates/xnor_gate' => -> { RHDL::HDL::XnorGate.new('xnor_gate') },
-          'gates/tristate_buffer' => -> { RHDL::HDL::TristateBuffer.new('tristate') },
-          'gates/bitwise_and' => -> { RHDL::HDL::BitwiseAnd.new('bitwise_and', width: 8) },
-          'gates/bitwise_or' => -> { RHDL::HDL::BitwiseOr.new('bitwise_or', width: 8) },
-          'gates/bitwise_xor' => -> { RHDL::HDL::BitwiseXor.new('bitwise_xor', width: 8) },
-          'gates/bitwise_not' => -> { RHDL::HDL::BitwiseNot.new('bitwise_not', width: 8) },
-
-          # Sequential
-          'sequential/d_flipflop' => -> { RHDL::HDL::DFlipFlop.new('dff') },
-          'sequential/d_flipflop_async' => -> { RHDL::HDL::DFlipFlopAsync.new('dff_async') },
-          'sequential/t_flipflop' => -> { RHDL::HDL::TFlipFlop.new('tff') },
-          'sequential/jk_flipflop' => -> { RHDL::HDL::JKFlipFlop.new('jkff') },
-          'sequential/sr_flipflop' => -> { RHDL::HDL::SRFlipFlop.new('srff') },
-          'sequential/sr_latch' => -> { RHDL::HDL::SRLatch.new('sr_latch') },
+        # Reuse the actual catalog definitions. Keep gate expansion small
+        # by selecting narrower operands for the largest circuits.
+        @gate_synth_components ||= hdl_components.reject do |name, _|
+          name.start_with?('memory/', 'cpu/')
+        end.except('sequential/register_8bit', 'sequential/register_16bit',
+                   'arithmetic/alu_8bit', 'arithmetic/alu_16bit').merge(
           'sequential/register' => -> { RHDL::HDL::Register.new('reg', width: 8) },
-          'sequential/register_load' => -> { RHDL::HDL::RegisterLoad.new('reg_load', width: 8) },
-          'sequential/shift_register' => -> { RHDL::HDL::ShiftRegister.new('shift_reg', width: 8) },
-          'sequential/counter' => -> { RHDL::HDL::Counter.new('counter') },
-          'sequential/program_counter' => -> { RHDL::HDL::ProgramCounter.new('pc', width: 16) },
-          'sequential/stack_pointer' => -> { RHDL::HDL::StackPointer.new('sp', width: 8) },
-
-          # Arithmetic
-          'arithmetic/half_adder' => -> { RHDL::HDL::HalfAdder.new('half_adder') },
-          'arithmetic/full_adder' => -> { RHDL::HDL::FullAdder.new('full_adder') },
-          'arithmetic/ripple_carry_adder' => -> { RHDL::HDL::RippleCarryAdder.new('rca', width: 8) },
-          'arithmetic/subtractor' => -> { RHDL::HDL::Subtractor.new('sub', width: 8) },
-          'arithmetic/addsub' => -> { RHDL::HDL::AddSub.new('addsub', width: 8) },
-          'arithmetic/comparator' => -> { RHDL::HDL::Comparator.new('cmp', width: 8) },
-          'arithmetic/incdec' => -> { RHDL::HDL::IncDec.new('incdec', width: 8) },
           'arithmetic/multiplier' => -> { RHDL::HDL::Multiplier.new('mul', width: 4) },
           'arithmetic/divider' => -> { RHDL::HDL::Divider.new('div', width: 4) },
           'arithmetic/alu' => -> { RHDL::HDL::ALU.new('alu', width: 8) },
-
-          # Combinational
-          'combinational/mux2' => -> { RHDL::HDL::Mux2.new('mux2', width: 8) },
           'combinational/mux4' => -> { RHDL::HDL::Mux4.new('mux4', width: 4) },
           'combinational/mux8' => -> { RHDL::HDL::Mux8.new('mux8', width: 4) },
           'combinational/demux2' => -> { RHDL::HDL::Demux2.new('demux2', width: 4) },
           'combinational/demux4' => -> { RHDL::HDL::Demux4.new('demux4', width: 4) },
-          'combinational/decoder_2to4' => -> { RHDL::HDL::Decoder2to4.new('dec2to4') },
-          'combinational/decoder_3to8' => -> { RHDL::HDL::Decoder3to8.new('dec3to8') },
-          'combinational/encoder_4to2' => -> { RHDL::HDL::Encoder4to2.new('enc4to2') },
-          'combinational/encoder_8to3' => -> { RHDL::HDL::Encoder8to3.new('enc8to3') },
-          'combinational/zero_detect' => -> { RHDL::HDL::ZeroDetect.new('zero_det', width: 8) },
-          'combinational/sign_extend' => -> { RHDL::HDL::SignExtend.new('sext', in_width: 8, out_width: 16) },
-          'combinational/zero_extend' => -> { RHDL::HDL::ZeroExtend.new('zext', in_width: 8, out_width: 16) },
-          'combinational/bit_reverse' => -> { RHDL::HDL::BitReverse.new('bitrev', width: 8) },
-          'combinational/popcount' => -> { RHDL::HDL::PopCount.new('popcount', width: 8) },
-          'combinational/lzcount' => -> { RHDL::HDL::LZCount.new('lzcount', width: 8) },
-          'combinational/barrel_shifter' => -> { RHDL::HDL::BarrelShifter.new('barrel', width: 8) },
-
           **cpu_components.slice('cpu/instruction_decoder', 'cpu/cpu')
-        }.freeze
+        ).freeze
       end
 
       # Example components with to_verilog methods

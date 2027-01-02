@@ -154,19 +154,15 @@ module RHDL
 
       # Component discovery and batch codegen
 
-      # Find named DSL classes and HDL components with hardware declarations.
+      # A component may consist entirely of sequential logic, storage or children.
       def discover_components
-        return [] unless defined?(RHDL::Sim::Component) && defined?(RHDL::Component)
+        return [] unless defined?(::CIRCT::Component)
 
-        # A sequential block, memory or child hierarchy can define the
-        # whole module. Such components need no combinational behavior block.
-        definitions = %i[behavior_defined? sequential_defined? memory_dsl_defined? structure_defined?]
         ObjectSpace.each_object(Class).select do |klass|
-          next false if klass == RHDL::Component || klass.name.nil?
-          next true if klass.included_modules.include?(RHDL::DSL)
+          next false unless klass < ::CIRCT::Component && klass.name
 
-          klass < RHDL::Sim::Component &&
-            definitions.any? { |method| klass.respond_to?(method) && klass.public_send(method) }
+          klass.behavior_defined? || klass.sequential_defined? || klass.structure_defined? ||
+            klass.state_machine_defined? || !klass._memories.empty? || !klass._lookup_tables.empty?
         end
       end
 
@@ -224,7 +220,7 @@ module RHDL
             relative_path: component_relative_path(c),
             ports: c._ports.size,
             signals: c._signals.size,
-            generics: c.respond_to?(:_generics) ? c._generics.size : 0
+            parameters: c.parameters.size
           }
         end
       end
