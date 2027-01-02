@@ -91,12 +91,15 @@ module CIRCT
         end
         cycles.times do
           clocks.each { |c| poke(c, 0) }
-          evaluate
+          drive_clock_low
           clocks.each { |c| poke(c, 1) }
           commit
         end
         self
       end
+
+      def drive_clock_low = evaluate
+      private :drive_clock_low
 
       def reset(pin = :reset, clock: :clock, active_low: false, cycles: 1)
         poke(pin, active_low ? 0 : 1)

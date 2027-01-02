@@ -97,7 +97,7 @@ module CIRCT
     def self.from_definition(definition, backend: nil)
       RHDL::DSL.require_ruby!
       raise Typed::Error, 'Expected a definition of this generator' unless definition.klass == self
-      allocate.tap { |dut| dut.send(:initialize_definition, definition.name, definition, backend: backend) }
+      allocate.tap { |dut| dut.send(:initialize_simulation, definition, backend) }
     end
 
     def parameter_values = @definition.params

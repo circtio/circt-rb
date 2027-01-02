@@ -14,7 +14,7 @@ module CIRCT
     end
 
     def initialize(name = nil, choices: {}, layers: nil, **parameters)
-      definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
+      definition = @definition || self.class.elaborate(choices: choices, layers: layers, **parameters)
       backend = @simulation_backend
       # Some peripherals expose a software model through .new and a
       # separate hardware implementation when elaborated into a design.
@@ -27,6 +27,19 @@ module CIRCT
       end
       initialize_definition(name || definition.name, definition, backend: backend)
     end
+
+    def initialize_simulation(definition, backend)
+      unless self.class.simulation_only?
+        return initialize_definition(definition.name, definition, backend: backend)
+      end
+
+      # A host-only device owns state outside the graph. Run its constructor
+      # exactly once, reusing the already elaborated port declarations.
+      @definition = definition
+      @simulation_backend = backend
+      initialize
+    end
+    private :initialize_simulation
 
     def initialize_definition(name, definition, frame = nil, backend: nil)
       @name, @definition, @cycle = name, definition, 0
@@ -163,8 +176,28 @@ module CIRCT
       end
       @frame.read(port.id, path)
     end
-    def evaluate = sample(false)
-    def commit = sample(true)
+    # A host callback owns its output wires and can have side effects. An
+    # observational evaluation must neither call it nor overwrite its pins.
+    def evaluate = @published ? self : sample(false)
+
+    # Clocked callbacks detect their own edges and must see both levels.
+    def drive_clock_low = @published ? propagate : evaluate
+    private :drive_clock_low
+
+    def commit
+      return sample(true) unless @published
+
+      # A directly constructed host model owns its transition. A callback
+      # that delegates to super already advances the shell's cycle counter.
+      check_deadline
+      previous = @cycle
+      propagate
+      if @cycle == previous
+        @cycle += 1
+        @waves&.capture(self)
+      end
+      self
+    end
 
     def propagate
       sample(true)
