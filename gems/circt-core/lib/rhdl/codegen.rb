@@ -166,47 +166,24 @@ module RHDL
         end
       end
 
-      # Export all discovered components to Verilog
-      def all_to_verilog
-        discover_components.map { |c| [c, c.to_verilog] }.to_h
-      end
-
-      # Export specific components to Verilog
+      # Export an explicit set. Class discovery can also find abstract IP
+      # generators that need parameters, and unrelated application code.
       def export_verilog(component_classes)
-        Array(component_classes).map { |c| [c, c.to_verilog] }.to_h
+        Array(component_classes).to_h { |klass| [klass, klass.to_verilog] }
       end
 
-      # Export all discovered components to files in a directory
-      def export_all_to_files(output_dir)
-        FileUtils.mkdir_p(output_dir)
-
-        results = { verilog: {} }
-        components = discover_components
-
-        components.each do |component|
-          component_name = component.name.split('::').last.underscore
-          verilog_file = File.join(output_dir, "#{component_name}.v")
-          File.write(verilog_file, component.to_verilog)
-          results[:verilog][component] = verilog_file
-        end
-
-        results
-      end
-
-      # Export specific components to files in a directory
       def export_to_files(component_classes, output_dir)
-        FileUtils.mkdir_p(output_dir)
-
-        results = { verilog: {} }
-
-        Array(component_classes).each do |component|
-          component_name = component.name.split('::').last.underscore
-          verilog_file = File.join(output_dir, "#{component_name}.v")
-          File.write(verilog_file, component.to_verilog)
-          results[:verilog][component] = verilog_file
+        paths = Array(component_classes).to_h do |klass|
+          [klass, File.join(output_dir, "#{component_relative_path(klass)}.v")]
         end
+        conflict = paths.values.tally.find { |_path, count| count > 1 }
+        raise ArgumentError, "Multiple components export to #{conflict.first}" if conflict
 
-        results
+        paths.each do |klass, path|
+          FileUtils.mkdir_p(File.dirname(path))
+          File.write(path, klass.to_verilog)
+        end
+        { verilog: paths }
       end
 
       # List all exportable components with their names
