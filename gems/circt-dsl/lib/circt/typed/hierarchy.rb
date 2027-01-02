@@ -19,7 +19,7 @@ module CIRCT
 
       def instance(name, generator, **params)
         raise Error, 'Expected a component class' unless generator.is_a?(Class) && generator <= Component
-        bound = @bindings.delete(name.to_sym)
+        bound = @bound_instances.delete(name.to_sym)
         child = bound || child_definition(generator, params)
         raise Error, "Expected an elaborated definition for #{name}" unless child.is_a?(Definition)
 

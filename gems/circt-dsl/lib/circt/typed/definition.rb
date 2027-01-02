@@ -13,7 +13,7 @@ module CIRCT
 
       def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil, prefix: '',
                      memory_data: {}, bindings: {}, specializations: {})
-        @bindings = bindings.transform_keys(&:to_sym)
+        @bound_instances = bindings.transform_keys(&:to_sym)
         @specializations = specializations
         @memory_data = memory_data
         @state_registers, @latches, @pin_aliases, @port_defaults = {}, {}, {}, {}
@@ -23,11 +23,12 @@ module CIRCT
         @items, @types, @values, @body, @branches = [], [], [], [], []
         @names, @ports, @children, @drivers = {}, {}, {}, {}
         @checks = []
+        @bounded_vectors = {}
         setup_services(choices, layers)
         @current = @body
         @unsized = {}
         @ancestors = ancestors
-        context = klass.bind(given)
+        context = klass.bind(given) { |key| self[key] }
         @params = context.params
         signature = [klass, @params]
         raise Error, "Recursive instantiation of #{name}" if ancestors.include?(signature)
@@ -52,9 +53,12 @@ module CIRCT
         end
         declare_storage
         declare_instances
+        @ordered_limit = @items.length
+        @ordered, @positions = {}, {}
         klass.blocks.each { |block| evaluate_block(&block) }
+        @ordered = @positions = nil
         connect_storage
-        raise Error, "Unknown instance bindings #{@bindings.keys}" unless @bindings.empty?
+        raise Error, "Unknown instance bindings #{@bound_instances.keys}" unless @bound_instances.empty?
         infer_widths
         klass.interface&.validate!(self)
         validate_connections unless klass.simulation_only?
@@ -62,7 +66,7 @@ module CIRCT
         validate_selections if ancestors.empty?
       rescue Error => e
         # Preserve the user frame even for failures deep in a type helper.
-        frame = e.backtrace_locations&.find { |f| !f.path.start_with?(__dir__) }
+        frame = e.backtrace_locations&.find { |f| !f.path.start_with?(__dir__, '<internal:') }
         raise if !frame || e.message.include?("#{frame.path}:")
         raise e.class, "#{e.message} at #{frame.path}:#{frame.lineno}", e.backtrace
       end
@@ -102,7 +106,7 @@ module CIRCT
         return @current_origin if @current_origin
         # Skip SDK frames, but keep calls inside helpers in the user's own file.
         caller_locations(2, 20).each do |frame|
-          next if frame.path.start_with?(__dir__)
+          next if frame.path.start_with?(__dir__, '<internal:')
           return [frame.path, frame.lineno]
         end
         @loc
@@ -144,7 +148,7 @@ module CIRCT
         value
       end
 
-      def declare(op, name, type, loc: origin, resolved: false, default: nil, **opts)
+      def declare(op, name, type, loc: origin, resolved: false, default: nil, clamp: false, **opts)
         raise Error, "Expected hardware type for #{name}" unless type.is_a?(Type)
         type = type.resolve(self) unless resolved
         if @without_io && %i[io flat_io input output].include?(op)
@@ -164,6 +168,10 @@ module CIRCT
         direction = { input: :source, output: :sink, wire: :duplex }.fetch(op)
         value = add(type, op: op, name: name.to_sym, type: type.wire_type, direction: direction, loc: loc)
         @ports[name.to_sym] = value if %i[input output].include?(op)
+        if clamp
+          raise Error, "Invalid vector length for #{name} at #{loc.join(':')}" unless type.length.positive?
+          @bounded_vectors[value.id] = true
+        end
         if type.aggregate?
           type.each_leaf do |path, _, _|
             key = [name, *path].join('_').to_sym
@@ -285,6 +293,8 @@ module CIRCT
       def unique(base) = :"_#{base}_#{@items.size}"
 
       def coerce_value(value, hint = nil, exact: false)
+        value = value.otherwise(0) if value.is_a?(Value::Guard)
+        value = value.else_val(0) if value.is_a?(ExpressionChoices)
         return owned(value) if value.is_a?(Value)
         if hint && (hint.aggregate? || exact || hint.kind == :enum || (hint.kind == :bool && [0, 1, true, false].include?(value)))
           return lit(value, type: hint)
@@ -296,13 +306,13 @@ module CIRCT
       end
 
       def prim(op, type, *args, params: [], signed: false)
-        expr = {op: :prim, name: op, args: args.map { |v| owned(v).id }, params: params, signed: signed}
+        expr = {op: :prim, name: op, args: args.map { |v| source_value(v).id }, params: params, signed: signed}
         type = type.with(width: inferred_primitive_width(expr)) unless type.width
         add(type, **expr)
       end
 
       def local(name, value, width: nil)
-        value = value.is_a?(Value) ? owned(value) : lit(value, width: width || (@sequential ? 8 : nil))
+        value = value.is_a?(Value) ? source_value(value) : lit(value, width: width || (@sequential ? 8 : nil))
         value = value.resize(width) if width
         add(value.type, op: :node, arg: value.id, name: name.to_sym)
       end
@@ -316,11 +326,16 @@ module CIRCT
           # A single lane has no address bits. Keep it a static selection
           # so a dynamic write also counts as driving the entire vector.
           return select_member(value, 0) if type.length == 1
+          if @bounded_vectors.key?(value.root)
+            key = source_value(key)
+            key = typed_mux(key >= type.length, type.length - 1, key) if (1 << key.width) > type.length
+          end
           key = key.resize((type.length - 1).bit_length)
           expr = { op: :index, by: key.id }
           selected = type.element
         elsif type.kind == :vec
           raise Error, 'Expected a vector index' unless key.is_a?(Integer)
+          key = key.clamp(0, type.length - 1) if @bounded_vectors.key?(value.root)
           expr = { op: :at, index: key }
           selected = type[key]
         else

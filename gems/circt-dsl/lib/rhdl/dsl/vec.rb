@@ -13,7 +13,7 @@ module RHDL
           unless element.nil? && [nil, :input, :output].include?(direction)
             raise CIRCT::Typed::Error, "Invalid vector declaration #{name}"
           end
-          declare(direction || :wire, name.to_sym, super(count, uint(width)))
+          declare(direction || :wire, name.to_sym, super(count, uint(width)), clamp: true)
         end
 
         def input_vec(name, count:, width: 1) = vec(name, count: count, width: width, direction: :input)

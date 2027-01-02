@@ -34,6 +34,7 @@ module CIRCT
 
       def public_module?
         return @public_module if defined?(@public_module)
+        return false if external?
         !superclass.respond_to?(:public_module?) || superclass.public_module?
       end
 

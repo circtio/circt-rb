@@ -21,7 +21,7 @@ module CIRCT
       end
 
       def when_(cond, &block)
-        cond = owned(cond)
+        cond = coerce_value(cond, bool)
         raise Error, "Expected Bool condition, got #{cond.type.inspect}" unless cond.type.integer? && cond.width == 1
         stmt = { op: :when, cond: cond.id, then: [], otherwise: [], loc: origin }
         @current << stmt
@@ -65,6 +65,9 @@ module CIRCT
 
       def connect(dst, src, mode: :bulk, strict: false, **options)
         owned(dst)
+        if !@sequential && negative_integer?(src) && dst.type.integer? && !dst.type.signed? && !dst.type.codes
+          src = lit(src, width: dst.width)
+        end
         src = coerce_value(src, dst.type)
         raise Error, "Invalid connection mode #{mode}" unless %i[bulk mono aligned flipped].include?(mode)
         return InterfaceConnection.new(dst, src, mode, **options).apply if strict || !options.empty?
@@ -92,10 +95,12 @@ module CIRCT
         raise Error, "Cannot drive read-only #{dst.inspect} at #{origin.join(':')}" if dst.direction == :source
         check_types(dst.type, src.type)
         raise Error, 'Use attach for analog connections' if dst.type.kind == :analog
+        src = source_value(src)
+        if @bounded_vectors.key?(dst.root) && dst.path.last.is_a?(Value)
+          return assign_lane(dst, src)
+        end
         constrain(dst.root, dst.path, src.type)
-        loc = origin
-        record_driver(dst, src.id, loc)
-        @current << { op: :connect, dst: dst.id, src: src.id, loc: loc }
+        store_assignment(dst, src, origin)
       end
 
       def invalidate(dst)
@@ -118,8 +123,8 @@ module CIRCT
         (@drivers[dst.root] ||= []) << [dst.path, @branches.dup, id, location]
       end
 
-      def mux(cond, yes, no)
-        cond = owned(cond)
+      def typed_mux(cond, yes, no)
+        cond = coerce_value(cond, bool)
         raise Error, 'Expected a one-bit mux selector' unless cond.type.integer? && cond.width == 1
         yes = coerce_value(yes, no.is_a?(Value) ? no.type : nil)
         no = coerce_value(no, yes.type)
@@ -127,7 +132,7 @@ module CIRCT
         if type.aggregate?
           result = wire(unique('mux'), type.passive)
           yes.type.each_leaf do |path, _, _|
-            connect(path.reduce(result, :[]), mux(cond, path.reduce(yes, :[]), path.reduce(no, :[])))
+            connect(path.reduce(result, :[]), typed_mux(cond, path.reduce(yes, :[]), path.reduce(no, :[])))
           end
           return result
         end

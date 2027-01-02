@@ -308,6 +308,7 @@ module CIRCT
       def exists(&block) = map(&block).reduce(:|) || owner.lit(false)
       def contains(value) = exists { |v| v == value }
       def count(&block)
+        return type.length if !block && type.kind == :vec
         return self[:count] if !block && type.fields&.key?(:count)
         owner.pop_count(map(&block))
       end

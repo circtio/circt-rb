@@ -153,7 +153,58 @@ module SingleElaboration
     raise 'Lost user location' unless dut.items.all? { |i| i[:loc][0].end_with?('single_elaboration.rb') }
   end
 
+  def choices
+    decoder = Class.new(CIRCT::Component) do
+      input :sel, width: 2
+      input :wide, width: 12
+      output :y, width: 4
+      output :after, width: 12
+      output :mask, width: 12
+      output :code, width: 12
+      behavior do
+        case_of sel do |arms|
+          arms.when([0, 1]) do
+            y <= wide
+            if_chain do |branch|
+              branch.when_cond(sel == 0) { y <= y + 1 }
+              branch.else_do { y <= y + 2 }
+            end
+            after <= y
+          end
+          arms.default { y <= 0; after <= 0 }
+        end
+        mask <= mux(sel == 2, -1, wide)
+        code <= case_select(sel, {0 => 3, 1 => -2}, default: wide)
+      end
+    end.elaborate
+    raise 'Wrong branch count' unless decoder.body.size == 4
+    raise 'Unsigned mask width' unless decoder.items.any? { |item| item[:value] == '4095' }
+    raise 'Case choice width' unless decoder.items.any? { |item| item[:value] == '4094' }
+
+    scatter = Class.new(CIRCT::Component) do
+      input_vec :words, count: 3, width: 4
+      input :sel, width: 2
+      output_vec :result, count: 3, width: 4
+      output :before, width: 4
+      behavior do
+        words.each_with_index { |word, index| result[index] = word + 1 }
+        before <= result[sel]
+        result[sel] = words[-1] ^ words[4]
+      end
+    end.elaborate
+    raise 'Missing ordered lane writes' unless scatter.body.size == 4
+    raise 'Incomplete scatter origins' unless scatter.drivers[scatter[:result].id].map(&:last).uniq.size == 1
+    reject(/combinational default/) do
+      Class.new(CIRCT::Component) do
+        input :sel
+        output_vec :q, count: 2
+        behavior { q[sel] = 1 }
+      end.elaborate
+    end
+  end
+
   def check
+    choices
     arithmetic
     hierarchy
     aggregates

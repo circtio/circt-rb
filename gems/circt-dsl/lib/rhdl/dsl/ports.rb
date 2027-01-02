@@ -8,7 +8,8 @@ module CIRCT
       include Types
       attr_reader :params
 
-      def initialize(parameters, given)
+      def initialize(parameters, given, &lookup)
+        @lookup = lookup
         given = given.transform_keys(&:to_sym)
         unknown = given.keys - parameters.keys
         raise Error, "Unknown parameters #{unknown.join(', ')}" unless unknown.empty?
@@ -22,6 +23,19 @@ module CIRCT
           instance_variable_set(:"@#{key}", @params[key])
         end
         @params.freeze
+      end
+
+      # Type lambdas can reuse prior declarations, including during
+      # source inspection where the generator itself has not run.
+      def [](key)
+        return @lookup.call(key) if @lookup
+        (@declarations || {}).fetch(key.to_sym) { raise Error, "Unknown declaration #{key}" }
+      end
+
+      def register(declaration, type)
+        return if @lookup || !declaration.name
+        @declarations ||= {}
+        @declarations[declaration.name] ||= Declaration.new(declaration.kind, declaration.name, type, type.width)
       end
 
       def param(key) = @params.fetch(key.to_sym) { raise Error, "Unknown parameter #{key}" }
@@ -76,6 +90,7 @@ module CIRCT
         ty = ty.resolve(context)
         ty = ty.with(width: bits) if bits && !ty.width && %i[uint sint].include?(ty.kind)
         raise Error, "Conflicting width #{bits} for #{name} (#{ty.inspect})" if bits && bits != ty.width
+        context.register(self, ty) if context.is_a?(Bindings)
         ty
       rescue Error => e
         raise e.class, "#{e.message} at #{loc.join(':')}", e.backtrace
@@ -105,7 +120,7 @@ module RHDL
           parameters[key.to_sym] = default
         end
 
-        def bind(parameters) = CIRCT::Typed::Bindings.new(self.parameters, parameters)
+        def bind(parameters, &lookup) = CIRCT::Typed::Bindings.new(self.parameters, parameters, &lookup)
 
         def resolve_child_parameters(instance, parent)
           instance.fetch(:parameters, {}).transform_values do |value|
