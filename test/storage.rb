@@ -40,4 +40,27 @@ one.poke(:clk, 0).evaluate.poke(:enable, 2).poke(:clk, 1).commit.expect(:q, 18)
 one.poke(:clk, 0).evaluate.poke(:enable, 1).poke(:addr, 5).poke(:din, 64)
 one.poke(:clk, 1).commit.expect(:q, 0).expect(:comb, 0).expect(:decoded, 1)
 one.poke(:addr, 1).expect(:comb, 42)
+
+class ConcurrentWriters < CIRCT::Component
+  clocked!
+  input :address, width: 2
+  input :words, type: vec(3, uint(8))
+  output :result, width: 8
+  behavior do
+    bank = memory(:bank, uint(8), depth: 4)
+    3.times { |i| bank.write(address, words[i]) }
+    result <= bank.read(address)
+  end
+end
+
+bank = ConcurrentWriters.new
+bank.poke(:address, 2).poke(:words, [3, 3, 3]).step.expect(:result, 3)
+bank.poke(:words, [3, 5, 3]).step
+begin
+  bank.peek(:result)
+  raise 'A later write masked a conflicting word'
+rescue CIRCT::Typed::UnknownValue
+  # No single word represents the three simultaneous writes.
+end
+bank.poke(:words, [5, 5, 5]).step.expect(:result, 5)
 puts 'Checked memory declaration, collision timing, hold, wide address guards, table defaults and independent frames.'

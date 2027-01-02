@@ -258,7 +258,10 @@ module CIRCT
           mem, addr = port[:memory], read(port[:addr])
           next unless addr && addr < item(mem)[:depth]
           key = [mem, addr]
-          writes[key] = writes.key?(key) ? nil : type(mem).cast(read(port[:data]))
+          data = type(mem).cast(read(port[:data]))
+          # A word shared by all writers is independent of port ordering.
+          # A conflict stays unknown even if a later port repeats one value.
+          writes[key] = writes.fetch(key, data) == data ? data : nil
         end
         @reads.each do |id|
           port = item(id)
