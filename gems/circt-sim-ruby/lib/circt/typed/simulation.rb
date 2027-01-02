@@ -82,6 +82,24 @@ module CIRCT
 
       attr_writer :component
 
+      # Software-only instances have no expression driving their outputs.
+      # Their Ruby model publishes to ordinary wires on a committed sample.
+      def attach_device(device)
+        @device = device
+        @device_inputs, @device_outputs, @device_clocks = {}, {}, {}
+        definition.ports.each do |name, port|
+          port.type.each_leaf do |suffix, leaf, _|
+            pin = suffix.empty? ? name : [name, *suffix].join('_').to_sym
+            if Typed.input_leaf?(port, suffix)
+              @device_inputs[pin] = [port.id, suffix]
+              @device_clocks[pin] = @device_inputs[pin] if leaf.kind == :clock
+            else
+              @device_outputs[leaf_key(port.id, suffix)] = pin
+            end
+          end
+        end
+      end
+
       def backend = :ruby
       def close = nil
 
@@ -160,6 +178,8 @@ module CIRCT
           port = @definition.values[id]
           if Typed.input_leaf?(port, path)
             @parent ? @parent.driver(@instance, [expr[:name], *path]) : @inputs.fetch(key, 0)
+          elsif @device
+            @device.get_output(@device_outputs.fetch(key))
           else
             driver(id, path)
           end
@@ -323,7 +343,27 @@ module CIRCT
         writes
       end
 
+      def sample_device(commit, changes)
+        # During settling only a falling clock must reach an edge detector.
+        # Capture every input before running any stateful callback, so
+        # siblings cannot observe each other's updates in the same sample.
+        unless commit
+          falling = @device_clocks.any? { |pin, (id, path)| @device.in_val(pin) == 1 && read(id, path) == 0 }
+          return unless falling
+        end
+
+        inputs = @device_inputs.transform_values do |id, path|
+          read(id, path) || raise(UnknownValue, "Unknown input to #{@path}#{item(id)[:name]}")
+        end
+        changes << lambda do
+          inputs.each { |pin, value| @device.set_input(pin, value) }
+          commit ? @device.commit : @device.propagate
+        end
+      end
+
       def sample(commit, changes, events)
+        return sample_device(commit, changes) if @device
+
         @latches.each_key { |id| read(id) }
         @children.each_value { |child| child.sample(commit, changes, events) }
         return if @registers.empty? && @writes.empty? && @reads.empty? && definition.checks.empty?

@@ -29,10 +29,13 @@ regardless of that rule.
 - Add `circt-core` for compilation. `CIRCT.compile(Add, frontend: :ruby)`
   loads the installed compiler on first use and returns a verified design.
 - Load `circt/graph_interpreter` from `circt-graph-interpreter` for
-  interactive Rust simulation. `Add.new` then uses the graph interpreter.
+  interactive Rust simulation. With RubyGems enabled, a plain DSL session
+  loads the graph interpreter for hardware on first use. A missing
+  interpreter raises an error. Use `backend: :ruby` to select the
+  reference simulator explicitly.
 - Add `circt-sim-ruby` for reference simulation. Use `irb -rcirct/sim/ruby`
-  with `new`, `poke`, `step` and `expect`. Existing scripts can rely on
-  `.new` to load the installed simulator automatically.
+  with `new`, `poke`, `step` and `expect`. In a standalone Ruby script,
+  require `circt/sim/ruby` before the first instance.
 - The full `circt` gem includes all three packages and prefers Rust for hardware.
 
 For `CIRCT::Component`, bundle fields such as `bus.ready` use the same pins

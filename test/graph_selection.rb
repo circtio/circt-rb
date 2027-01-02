@@ -46,6 +46,24 @@ class ClockedHost < CIRCT::Component
   end
 end
 
+class WithSoftware < CIRCT::Component
+  clocked!
+  input :d, uint(8)
+  output :first, uint(8)
+  output :second, uint(8)
+  output :edges, uint(8)
+  behavior do
+    left = instance(:left, SoftwareDevice)
+    right = instance(:right, SoftwareDevice)
+    timer = instance(:timer, ClockedHost)
+    left.d <= d
+    right.d <= left.q
+    first <= left.q
+    second <= right.q
+    edges <= timer.q
+  end
+end
+
 class RubyPredicate < CIRCT::Component
   input :clk
   input :enable
@@ -89,6 +107,21 @@ definition.simulate do |model|
   model.commit.expect(:q, 10)
 end
 reject(CIRCT::Typed::Unsupported) { definition.simulate(backend: :graph) { raise } }
+reject(CIRCT::Typed::Unsupported) { WithSoftware.new(backend: :graph) }
+WithSoftware.elaborate.simulate do |model|
+  raise 'Missed a nested host callback' unless model.backend == :ruby
+  %i[left right timer].each do |name|
+    raise 'Lost software instance name' unless model.subcomponents[name].name == "#{model.name}.#{name}"
+  end
+  model.poke(:d, 10).step.expect(:first, 11).expect(:second, 1).expect(:edges, 1)
+  # No side effects on peeks and settling. Both callbacks sample the
+  # previous frame even when their instances are wired in sequence.
+  model.evaluate.evaluate.expect(:first, 11).expect(:second, 1)
+  model.poke(:d, 18).step.expect(:first, 20).expect(:second, 13).expect(:edges, 2)
+  raise 'Software callback ran more than once' unless model.subcomponents[:left].cycle == 2
+  raise 'Lost the nested input' unless model.subcomponents[:right].in_val(:d) == 11
+end
+WithSoftware.new.poke(:d, 1).step.expect(:first, 2).expect(:second, 1).expect(:edges, 1)
 HostAndHardware.new.poke(:d, 2).commit.evaluate.expect(:q, 3)
 ClockedHost.elaborate.simulate do |model|
   model.step(cycles: 3).expect(:q, 3)

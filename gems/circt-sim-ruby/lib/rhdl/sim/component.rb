@@ -25,10 +25,10 @@ module CIRCT
         backend ||= :ruby
         @published = {}
       end
-      initialize_definition(name || definition.name, definition, backend: backend)
+      initialize_definition(@simulation_name || name || definition.name, definition, backend: backend)
     end
 
-    def initialize_simulation(definition, backend)
+    def initialize_simulation(definition, backend, instance_name = nil)
       unless self.class.simulation_only?
         return initialize_definition(definition.name, definition, backend: backend)
       end
@@ -37,6 +37,7 @@ module CIRCT
       # exactly once, reusing the already elaborated port declarations.
       @definition = definition
       @simulation_backend = backend
+      @simulation_name = instance_name
       initialize
     end
     private :initialize_simulation
@@ -76,8 +77,16 @@ module CIRCT
       initialize_memories
       @frame.children.each do |id, child|
         key = definition.items.fetch(id).fetch(:name)
+        child_name = "#{name}.#{key}"
         component = child.definition.klass.allocate
-        component.send(:initialize_definition, "#{name}.#{key}", child.definition, child)
+        if child.definition.klass.simulation_only?
+          # A host device must run its own constructor and own writable
+          # wires. A hardware child is a view into its parent's simulation.
+          component.send(:initialize_simulation, child.definition, :ruby, child_name)
+          child.attach_device(component)
+        else
+          component.send(:initialize_definition, child_name, child.definition, child)
+        end
         @subcomponents[key] = component
         instance_variable_set(:"@#{key}", component) unless instance_variable_defined?(:"@#{key}")
       end

@@ -128,8 +128,9 @@ irb -rcirct/sim/ruby
 ```
 
 Existing programs can keep `require 'circt/dsl'`. Declaring and elaborating
-hardware loads neither interpreter. At first simulation a RubyGems session
-prefers the installed graph interpreter. Use `require 'circt/sim/ruby'`
+hardware loads neither interpreter. A RubyGems session loads the graph
+interpreter when it first runs hardware. If the gem or the native library
+is missing, it reports the error. Use `require 'circt/sim/ruby'`
 before instantiation for a standalone reference session, or explicitly
 pass `backend: :ruby` for a single component. The full `circt` gem includes
 both interpreters. `RHDL_MINIMAL_RUNTIME=1` still gives umbrella users the

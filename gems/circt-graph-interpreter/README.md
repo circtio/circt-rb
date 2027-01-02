@@ -33,6 +33,10 @@ end
 interpreter for software-only components and host callbacks. Use
 `backend: :ruby` to select the reference simulator or `backend: :graph`
 to require Rust. Missing libraries and unsupported operations raise errors.
+A nested software-only device also selects Ruby for the enclosing session.
+Each commit samples all device inputs before publishing callback results,
+so connected devices see the previous state. Reads do not run callbacks.
+Clocked callbacks receive the low phase needed to detect the next edge.
 
 `GraphInterpreter.open` also accepts an elaborated definition or a parsed
 `circt.construction.v2` graph. Raw sessions use dotted signal names such as

@@ -83,6 +83,27 @@ PackageConsumer.with_home([]) do |home, installed|
   abort "Standalone simulator failed\n#{out}#{err}" unless status.success? && out.strip == expected
   puts 'Verified installed circt-sim-ruby with only its two pure Ruby dependencies.'
 
+  # A missing graph gem and a host-only model are different cases. This
+  # installation has only the three pure Ruby packages, with RubyGems active.
+  selection = declarations + <<~'RUBY'
+    class Peripheral < CIRCT::Component
+      output :q
+      def propagate = out_set(:q, 1)
+    end
+    raise 'Missing software simulator' unless Peripheral.new.backend == :ruby
+    2.times do
+      begin
+        Inverter.new
+        abort 'Missing Rust interpreter silently ran hardware in Ruby'
+      rescue LoadError => error
+        raise unless error.message.include?('circt-graph-interpreter')
+      end
+    end
+    Inverter.new(backend: :ruby).poke(:a, 0).expect(:y, 1)
+  RUBY
+  system(env.merge(installed), ruby, '-e', selection, **options, exception: true)
+  puts 'Verified explicit reference selection when the graph gem is absent.'
+
   # Preserve lazy loading for existing Ruby programs that require just the DSL.
   script = "abort 'unexpected RubyGems activation' if defined?(Gem)\n" + program.sub("require 'circt/sim/ruby'", '')
   out, err, status = Open3.capture3(env, ruby, '--disable-gems', *includes, '-e', script, **options)
