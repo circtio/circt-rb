@@ -5,7 +5,7 @@
 module CirctNativeSources
   class IncompleteCheckout < ArgumentError; end
 
-  CRATES = %w[backends builder capi core import mlir raise sys worker].freeze
+  CRATES = %w[backends builder capi core import mlir projection raise sys worker].freeze
   ROOT = 'lib/rhdl/codegen/circt/native'
   module_function
 

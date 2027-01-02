@@ -6,7 +6,6 @@ require 'circt/sim/ruby'
 
 unless RHDL.minimal_runtime?
   require 'circt/core'
-  require 'rhdl/synth'
   require 'circt/import'
   require 'circt/raise'
   require 'circt/synth'

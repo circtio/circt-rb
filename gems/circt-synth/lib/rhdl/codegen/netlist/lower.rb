@@ -38,7 +38,7 @@ module RHDL
           else
             build_net_map
             @components.each do |component|
-              lower_design(CIRCT::Design.from_instance(component), wired_signals(component))
+              lower_design(CIRCT::Design.compile_instance(component), wired_signals(component))
             end
           end
           @ir.set_schedule(Toposort.schedule(@ir.gates))

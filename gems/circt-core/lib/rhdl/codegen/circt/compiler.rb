@@ -19,7 +19,11 @@ module RHDL
             else
               raise FrontendError, 'An elaborated instance has fixed parameters' unless options.empty?
 
-              Design.from_instance(component, top_name: top, fresh: fresh)
+              if defined?(::CIRCT::Typed::Definition) && component.is_a?(::CIRCT::Typed::Definition)
+                Design.from_definition(component, top_name: top, fresh: fresh)
+              else
+                Design.compile_instance(component, top_name: top, fresh: fresh)
+              end
             end
           end
           register(:firrtl) do |text, top:, allow_latches: false|
@@ -60,8 +64,9 @@ module RHDL
         # CLI import and direct execution must observe the same CIRCT
         # operations, including GHDL's conditional and multi-driver overlays.
         # Resolve remaining zero-delay signals by SSA identity on the host.
-        def self.normalize(path, wired_or: [])
-          NativeCore.request('rtl.normalize', path: path.to_s, wired_or: Array(wired_or).map(&:to_s))
+        def self.normalize(path, wired_or: [], stub_modules: [])
+          NativeCore.request('rtl.normalize', path: path.to_s, wired_or: Array(wired_or).map(&:to_s),
+                            stub_modules: Array(stub_modules))
         end
 
         private

@@ -14,8 +14,8 @@ module RHDL
       # Only this small library is loaded in the calling process. LLVM lives
       # exclusively in subprocesses. Keep Fiddle lazy for the reference shell.
       module NativeCore
-        ABI = 1
-        PROTOCOL = 1
+        ABI = 2
+        PROTOCOL = 2
         LIBRARY = RUBY_PLATFORM.include?('darwin') ? 'libcirctio.dylib' : 'libcirctio.so'
         FILES = [LIBRARY, 'circt-host', 'circt-host-import', 'circt-worker'].freeze
         ROOT = File.expand_path('native', __dir__).freeze

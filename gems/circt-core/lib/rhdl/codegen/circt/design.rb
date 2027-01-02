@@ -4,7 +4,7 @@ require 'json'
 require_relative 'host'
 require_relative 'source_map'
 require_relative 'typed_view'
-require_relative 'firrtl'
+require_relative 'native_builder'
 
 module RHDL
   module Codegen
@@ -53,84 +53,30 @@ module RHDL
           end
         end
 
-        # The explicit JSON exporter still accepts hand-built node packages.
-        # Select and project them through the same verified module as a design.
+        # Only backend projections of verified designs may reach the runtime.
         def self.runtime_module(input)
           return input.flat if input.is_a?(self)
           return input if PROJECTION_LOCK.synchronize { PROJECTIONS.key?(input) }
 
-          from_nodes(input).flat
+          raise ArgumentError, 'Expected a compiled design or its verified flat projection'
         end
 
-        # Hand-built modules are frontend input, just like elaborated Ruby
-        # generators. Preserve the complete library and select the requested
-        # top as the final entry, the convention used by compile_entries.
-        def self.from_nodes(input, top: nil)
-          modules = Array(input.respond_to?(:modules) ? input.modules : input)
-          unless !modules.empty? && modules.all? { |mod| mod.is_a?(IR::ModuleOp) }
-            raise ArgumentError, "Unsupported CIRCT node package: #{input.class}"
-          end
-          if input.respond_to?(:success?) && !input.success?
-            raise ArgumentError, 'Cannot compile a failed CIRCT import'
-          end
-
-          selected = top&.to_s || root_module(modules)&.name&.to_s
-          raise ArgumentError, 'Expected a single top module in CIRCT package' unless selected
-
-          roots, others = modules.partition { |mod| mod.name.to_s == selected }
-          raise KeyError, "Top module '#{selected}' not found in CIRCT package" if roots.empty?
-
-          entries = (others + roots).map { |mod| [mod, nil, false, nil] }
-          compile_entries(entries, fresh: true)
-        rescue FrontendError => e
-          raise InvalidModule, e.message
-        end
-
-        def self.root_module(modules)
-          used = modules.flat_map { |mod| mod.instances.map { |inst| inst.module_name.to_s } }.to_set
-          roots = modules.reject { |mod| used.include?(mod.name.to_s) }
-          roots.first if roots.size == 1
-        end
-        private_class_method :root_module
-
-        # Keep a report even when the caller requested a partial library or
-        # supplied a list of intentionally unbound black boxes. Only verified
-        # hardware is eligible for execution and wrapper linking.
-        def self.import_mlir(text, top: nil, strict: true, extern_modules: [], &wrapper)
+        # A verified library may contain multiple roots or explicitly
+        # declared external modules. Only a complete closure is executable.
+        def self.import_mlir(text, top: nil, strict: true)
           begin
             design = from_mlir(text, top: top)
           rescue TopSelectionError => library
             return [library.report, nil]
-          rescue InvalidModule => error
-            raise unless ImportResult.incomplete?(text, error)
-
-            report = ImportResult.compatibility_reader.partial_report(text, error: error, strict: strict, top: top, extern_modules: extern_modules)
-            return [report, nil]
           end
           report = ImportResult.from_design(design)
           return [report, nil] if design.hierarchy.values.any?(&:external?)
 
-          [report, wrapper ? design.wrap(&wrapper) : design]
+          [report, design]
         end
 
-        def self.from_typed_graph(graph)
-          generated = NativeBuilder.build(graph)
-          load_firrtl(generated.fetch('firrtl'), top: graph.fetch(:top), files: generated.fetch('files'),
-                       provenance: { 'frontend' => 'ruby', 'construction' => generated.fetch('construction'), 'lowering' => 'firrtl' })
-        end
-
-        # Replaying text preserves generator locations, but only the native
-        # builder can attest to how the FIRRTL was constructed.
-        def self.from_typed_firrtl(text, top:, files:)
-          load_firrtl(text, top: top, files: files, provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl' })
-        end
-
-        def self.from_firrtl(text, top: nil, allow_latches: false)
-          load_firrtl(text, top: top, files: [],
-                       provenance: { 'frontend' => 'firrtl', 'lowering' => 'firrtl', 'allow_latches' => allow_latches })
-        end
-
-        def self.load_firrtl(text, top:, files:, provenance:)
+        def self.from_firrtl(text, top: nil, files: [], allow_latches: false)
+          provenance = { 'frontend' => 'firrtl', 'lowering' => 'firrtl', 'allow_latches' => allow_latches }
           raise ArgumentError, 'Expected FIRRTL source text' unless text.is_a?(String)
 
           # Interactive definitions such as (irb) have no file on disk.
@@ -142,77 +88,92 @@ module RHDL
                       sources: sources, provenance: provenance)
           design
         end
-        private_class_method :load_firrtl
 
-        def self.from_mlir(text, top: nil, emission: nil, hints: nil, &wrapper)
+        def self.from_mlir(text, top: nil, emission: nil, hints: nil)
           design = allocate
           design.send(:initialize_verified, text, top, emission, hints)
-          wrapper ? design.wrap(&wrapper) : design
+          design
         end
 
-        def wrap
-          wrapper = yield self
-          unless wrapper.is_a?(IR::ModuleOp) && wrapper.instances.any? { |inst| inst.module_name.to_s == top_name }
-            raise ArgumentError, "Wrapper must instantiate imported top #{top_name}"
+        # The wrapper generator sees the exact ports of each imported HW
+        # module. The native linker owns its definition and checks the
+        # signature again when it links the new FIRRTL wrapper to bytecode.
+        def wrap(component, bindings:, top_name: nil, parameters: {})
+          interfaces = {}
+          children = bindings.transform_keys(&:to_sym).transform_values do |symbol|
+            symbol = symbol.to_s
+            dependency = definitions.fetch(symbol) { raise ArgumentError, "Unknown wrapper dependency #{symbol}" }
+            interfaces[symbol] ||= imported_interface(dependency)
           end
-
-          sources = @source_files.dup
-          linked = NativeBuilder.wrap(@native, wrapper, sources: sources)
+          wrapper = component.elaborate(top_name: top_name, bindings: children, **parameters)
+          graph = wrapper.native_graph
+          instances = graph.fetch(:modules).last.fetch(:items).select { |i| i[:op] == :instance }
+          unless instances.any? { |inst| inst[:module] == self.top_name }
+            raise ArgumentError, "Wrapper must instantiate imported top #{self.top_name}"
+          end
+          request = NativeBuilder::Submission.new(graph)
+          linked = request.wrap(@native)
           result = self.class.allocate
           result.send(:initialize_verified, linked.fetch('linked'), wrapper.name, nil, @hints,
-                      generated: linked.fetch('generated'), sources: sources,
+                      generated: linked.fetch('generated'), sources: @source_files.merge(request.sources),
                       provenance: provenance.merge('wrapper_construction' => linked.fetch('construction')))
           result
         end
 
-        def self.from_instance(component, top_name: nil, fresh: false)
-          if defined?(::CIRCT::TypedRawComponent) && component.is_a?(::CIRCT::TypedRawComponent)
-            return component.to_circt_design(top_name: top_name, fresh: fresh)
+        def imported_interface(mod)
+          interface = Class.new(::CIRCT::Component)
+          interface.external(mod.name)
+          mod.ports.each do |port|
+            kind = case port.type
+                   when '!seq.clock' then interface.clock_type
+                   when /\Ai\d+\z/ then interface.uint(port.width)
+                   else
+                     raise ArgumentError, "Unsupported wrapper port #{mod.name}.#{port.name} of type #{port.type}"
+                   end
+            direction = { in: :input, out: :output }.fetch(port.direction) do
+              raise FrontendError, "Unsupported #{port.direction} port #{mod.name}.#{port.name}"
+            end
+            interface.public_send(direction, port.name.to_sym, type: kind)
           end
-          klass = component.class
-          unless klass.respond_to?(:to_circt_design)
-            raise ArgumentError, "Unsupported component for CIRCT compilation: #{klass}"
+          interface.elaborate(top_name: mod.name)
+        end
+        private :imported_interface
+
+        def self.compile_instance(component, top_name: nil, fresh: false)
+          unless defined?(::CIRCT::Component) && component.is_a?(::CIRCT::Component)
+            raise ArgumentError, "Unsupported component for CIRCT compilation: #{component.class}"
           end
-
-          hierarchy = Elaboration.new(klass, top_name, **Elaboration.capture(component))
-          compile_entries(hierarchy.build(fresh: fresh), fresh: fresh)
+          from_definition(component.definition, top_name: top_name, fresh: fresh, snapshot: component.storage_snapshot)
         end
 
-        def self.compile(component, top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false, memory_data: {})
-          hierarchy = Elaboration.new(component, top_name, parameters: parameters, memory_data: memory_data)
-          entries = hierarchy.build(fresh: fresh)
-          source = hierarchy.imported_source(core_mlir_path) unless fresh
-          return new(entries, source: source) if source
-
-          compile_entries(entries, fresh: fresh)
+        def self.compile(component, top_name: nil, parameters: {}, fresh: false, memory_data: {}, choices: {}, layers: nil)
+          definition = component.elaborate(top_name: top_name, choices: choices, layers: layers,
+                                           memory_data: memory_data, **parameters)
+          from_definition(definition, fresh: fresh)
         end
 
-        def self.compile_entries(entries, fresh:)
-          input = emit_firrtl(entries)
-          fresh ? new(entries, input: input) : cached_design(entries, input)
+        def self.from_definition(definition, top_name: nil, fresh: false, snapshot: nil, monitors: nil, clocks: nil)
+          names, external, roots = {}, [], {}
+          graph = definition.native_graph(monitors: monitors, top_name: top_name, snapshot: snapshot) do |name, mod|
+            names[name] = mod.klass.name.to_s.dup.freeze
+            external << name.dup.freeze if mod.klass.external_state?
+            roots[name] = mod.klass.instance_variable_get(:@_rhdl_source_root)
+          end
+          clocks.concat(::CIRCT::Typed::ClockHarness.attach(graph)) if clocks
+          request = NativeBuilder::Submission.new(graph, roots)
+          result = request.compile
+          input = RubyInput.new(graph.fetch(:top), result.fetch('firrtl').freeze, request.sources,
+                                result.fetch('latches'), names.freeze, external.freeze)
+          fresh ? new(input) : cached_design(input)
         end
 
-        # The exact emitted circuit includes clocking, memory images,
-        # parameter bindings and the portable source paths. Read the digests
-        # before checking the cache so edits that leave the logic unchanged
-        # still update the debug map.
-        RubyInput = Struct.new(:text, :files, :latches)
+        RubyInput = Struct.new(:top, :text, :files, :latches, :names, :external)
         private_constant :RubyInput
 
-        def self.emit_firrtl(entries)
-          modules = entries.map(&:first)
-          roots = entries.to_h { |mod, _, _, root| [mod.name.to_s, root] }
-          files = {}
-          latches = []
-          text = FIRRTL.generate_hierarchy(modules, top_name: modules.last.name, sources: files,
-                                           roots: roots, latches: latches)
-          RubyInput.new(text.freeze, files, latches.freeze)
-        end
-
-        def self.cached_design(entries, input)
-          metadata = entries.map { |_, name, external| [name, external] }
+        def self.cached_design(input)
+          metadata = [input.top, input.names, input.external]
           size = input.text.bytesize
-          return new(entries, input: input) if size > MAX_CACHE_BYTES
+          return new(input) if size > MAX_CACHE_BYTES
 
           key = [Verifier.identity, Verifier.identity('firtool'), Digest::SHA256.digest(input.text),
                  Digest::SHA256.digest(JSON.generate([input.files, input.latches, metadata]))]
@@ -222,7 +183,7 @@ module RHDL
           end
           return cached.first if cached
 
-          design = new(entries, input: input)
+          design = new(input)
           size += design.mlir.bytesize + design.bytecode.bytesize
           return design if size > MAX_CACHE_BYTES
 
@@ -238,20 +199,12 @@ module RHDL
           design
         end
 
-        private_class_method :compile_entries, :cached_design, :emit_firrtl
+        private_class_method :cached_design
 
-        def initialize(entries, source: nil, input: nil)
-          elaborated = entries.map(&:first)
-          @component_names = entries.to_h { |mod, class_name| [mod.name.to_s, class_name] }.freeze
-          @external_state_modules = entries.filter_map do |mod, _, external|
-            mod.name.to_s if external
-          end.freeze
-          if source
-            initialize_verified(source, elaborated.last.name, nil, nil)
-            return
-          end
-
-          initialize_verified(nil, elaborated.last.name, nil, nil, firrtl: input.text, sources: input.files,
+        def initialize(input)
+          @component_names = input.names
+          @external_state_modules = input.external
+          initialize_verified(nil, input.top, nil, nil, firrtl: input.text, sources: input.files,
                               provenance: { 'frontend' => 'ruby', 'construction' => NativeBuilder::CONSTRUCTION,
                                             'lowering' => 'firrtl', 'latches' => input.latches })
         end
@@ -379,6 +332,27 @@ module RHDL
           @flat_lock.synchronize { @flat[:default] ||= project_flat(prefix) }
         end
 
+        # Backends that preload state must write the storage cell behind a
+        # public signal. Only direct aliases preserve that identity.
+        def register_driver(path)
+          view = flat
+          name = path.to_s
+          seen = {}
+          until seen.key?(name)
+            seen[name] = true
+            drivers = view.assigns.select { |assign| assign.target.to_s == name }
+            if view.regs.any? { |reg| reg.name.to_s == name }
+              return name if drivers.empty?
+
+              break
+            end
+            break unless drivers.one? && drivers.first.expr.is_a?(IR::Signal)
+
+            name = drivers.first.expr.name.to_s
+          end
+          raise ArgumentError, "Expected a single register driving #{path}, stopped at #{name}"
+        end
+
         def runtime_json(prefix: '', compact_exprs: false)
           RuntimeJSON.dump(flat(prefix: prefix), compact_exprs: compact_exprs)
         end
@@ -386,10 +360,8 @@ module RHDL
         def firrtl
           return @firrtl if @firrtl
 
-          # A typed projection of an external declaration has no drivers.
-          # Treating it like a Ruby module would silently tie its outputs low.
           executable!
-          FIRRTL.generate_hierarchy(modules, top_name: top.name)
+          raise FrontendError, 'No FIRRTL source for an MLIR input. Raise the hardware to Ruby before exporting FIRRTL.'
         end
 
         private
@@ -474,121 +446,6 @@ module RHDL
             node.instance_variables.each { |name| freeze_graph(node.instance_variable_get(name)) }
           end
         end
-
-        # Each definition is elaborated once for a complete parameter binding.
-        # Assign symbols after discovery to keep names independent of which
-        # specialization happened to be encountered first.
-        class Elaboration
-          Definition = Struct.new(:component, :parameters, :children, :name, :memory_data)
-
-          # Capture declared instances only. A simulation may also have
-          # helper objects that are not part of the hardware hierarchy.
-          def self.capture(instance)
-            klass = instance.class
-            parameters = instance.parameter_values
-            memories = instance.instance_variable_get(:@_memory_arrays) || {}
-            children = instance.instance_variable_get(:@subcomponents) || {}
-            bindings = {}
-            klass._instance_defs.each do |decl|
-              name = decl.fetch(:name)
-              bindings[name] = capture(children.fetch(name)) if children.key?(name)
-            end
-            { parameters: parameters, memory_data: memories.transform_values(&:dup), child_bindings: bindings }
-          end
-
-          def initialize(component, top_name, **bindings)
-            @definitions = {}
-            @active = {}
-            @root = visit(component, top_name, **bindings)
-            NativeBuilder.specialize(@definitions.values, @root)
-          end
-
-          # Reuse requires the exact file and unchanged declarations for
-          # every reachable child. CIRCT selects symbols and prints the
-          # complete scope, including aliases and attributes on the module.
-          def imported_source(path)
-            return unless path && File.file?(path)
-
-            digests = @definitions.values.map do |definition|
-              return if definition.memory_data.any?
-
-              definition.component.imported_circt_source_digest(top_name: definition.name,
-                                                                parameters: definition.parameters)
-            end.uniq
-            return unless digests.length == 1 && digests.first
-
-            input = File.binread(path)
-            return unless Digest::SHA256.hexdigest(input) == digests.first
-
-            original = Design.from_mlir(input, top: @root.name)
-            names = @definitions.values.map(&:name)
-            return unless original.hierarchy.keys.sort == names.sort
-            return if original.hierarchy.values.any? { |mod| mod.operations.any? { |op| op.name.start_with?('llhd.') } }
-
-            Host.project(original.bytecode, names)
-          end
-
-          def build(fresh:)
-            @modules = {}.compare_by_identity
-            @definitions.values.map do |definition|
-              component = definition.component
-              children = definition.children.transform_values { |child| @modules.fetch(child) }
-              args = { top_name: definition.name, parameters: definition.parameters, children: children }
-              args[:memory_data] = definition.memory_data if definition.memory_data.any?
-              # An image supplied by a live instance supersedes the initial
-              # contents of the imported definition.
-              mod = unless fresh || definition.memory_data.any?
-                      component.cached_imported_circt_module(top_name: definition.name, parameters: definition.parameters)
-                    end
-              mod ||= component.build_circt_module(**args)
-              @modules[definition] = mod = bind_instances(mod, definition)
-              behavior = component._behavior_block if component.respond_to?(:_behavior_block)
-              external = behavior&.options&.fetch(:external_state, false)
-              [mod, component.name.to_s.dup.freeze, external, component.instance_variable_get(:@_rhdl_source_root)]
-            end
-          end
-
-          private
-
-          def visit(component, name_override = nil, parameters:, memory_data: {}, child_bindings: {})
-            binding = component.resolve_codegen_parameters(parameters)
-            key = [component, binding, memory_data, child_bindings]
-            return @definitions.fetch(key) if @definitions.key?(key)
-            raise ArgumentError, "Recursive CIRCT hierarchy at #{component}" if @active[component]
-
-            @active[component] = true
-            children = {}
-            component._instance_defs.each do |instance|
-              name = instance.fetch(:name).to_s
-              raise ArgumentError, "Duplicate instance #{component}.#{name}" if children.key?(name)
-
-              args = child_bindings.fetch(instance.fetch(:name)) do
-                { parameters: component.resolve_child_parameters(instance, binding) }
-              end
-              children[name] = visit(instance.fetch(:component_class), **args)
-            end
-            @active.delete(component)
-            name = name_override&.to_s || component.verilog_module_name
-            @definitions[key] = Definition.new(component, binding, children, name.dup, memory_data)
-          end
-
-          def bind_instances(mod, definition)
-            return mod if mod.instances.empty?
-
-            instances = mod.instances.map do |instance|
-              child = definition.children[instance.name.to_s]
-              # Imported instance names may have been escaped in the Ruby DSL.
-              child ||= definition.children.values.find { |item| item.name == instance.module_name.to_s }
-              raise ArgumentError, "Unknown instance #{mod.name}.#{instance.name}" unless child
-
-              target = @modules.fetch(child)
-              IR::Instance.new(name: instance.name, module_name: target.name, connections: instance.connections,
-                               parameters: target.parameters)
-            end
-            mod.with(instances: instances)
-          end
-        end
-        private_constant :Elaboration
       end
     end
   end

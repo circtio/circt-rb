@@ -2,13 +2,11 @@
 
 require_relative "codegen/source/source"
 
-# CIRCT codegen (HW/Comb/Seq MLIR + compatibility aliases)
+# CIRCT codegen (HW/Comb/Seq MLIR)
 require_relative "codegen/circt/ir"
 require_relative "codegen/circt/import_result"
-require_relative "codegen/circt/flatten"
 require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/tooling"
-require_relative "codegen/circt/firrtl"
 require_relative "codegen/circt/design"
 require_relative "codegen/circt/compiler"
 
@@ -36,33 +34,13 @@ module RHDL
         )
       end
 
-      # Compatibility aliases that now return CIRCT MLIR.
-      def circt(component, top_name: nil)
-        mlir(component, top_name: top_name)
-      end
-      alias_method :to_circt, :circt
-
-      # IR alias retained alongside CIRCT naming.
-      def ir(component, top_name: nil)
-        circt(component, top_name: top_name)
-      end
-      alias_method :to_ir, :ir
-
-      # Return the original FIRRTL input for Ruby and FIRRTL designs.
       def firrtl(component, top_name: nil)
-        firrtl_for_verilog(component, top_name: top_name)
+        compiled_design(component, top_name).firrtl
       end
-      alias_method :to_firrtl, :firrtl
 
-      # CIRCT MLIR codegen (HW/Comb/Seq).
       def mlir(component, top_name: nil)
-        unit = compiled_design(component, top_name)
-        return unit.mlir if component.is_a?(CIRCT::Design)
-        return unit.top_mlir if unit
-
-        component.to_ir(top_name: top_name)
+        compiled_design(component, top_name).mlir
       end
-      alias_method :to_mlir, :mlir
 
       # Export CIRCT text to Verilog using external tooling.
       # `input_format` is passed through to tool adapters that support explicit format selection.
@@ -103,7 +81,7 @@ module RHDL
         # Preserve the symbol table chosen by firtool. A name ending in
         # _fir can be a real port in this module or any of its children.
         verilog_from_mlir(
-          mlir_for_verilog(component, top_name: top_name),
+          mlir(component, top_name: top_name),
           tool: tool,
           extra_args: extra_args,
           input_format: 'mlir'
@@ -114,54 +92,14 @@ module RHDL
       # A compiled translation unit already owns its top symbol and the
       # parameter bindings of every child. Export it without re-elaborating.
       def compiled_design(component, top_name)
-        if defined?(::CIRCT::TypedRawComponent)
-          if component.is_a?(Class) && component <= ::CIRCT::TypedRawComponent
-            return component.to_circt_design(top_name: top_name)
-          end
-          return CIRCT::Design.from_instance(component, top_name: top_name) if component.is_a?(::CIRCT::TypedRawComponent)
-        end
-        if defined?(RHDL::Sim::Component) && component.is_a?(RHDL::Sim::Component)
-          return CIRCT::Design.from_instance(component, top_name: top_name)
-        end
-        return unless component.is_a?(CIRCT::Design)
+        return CIRCT::Compiler.new.compile(component, frontend: :ruby, top: top_name) unless component.is_a?(CIRCT::Design)
 
-        if top_name && top_name.to_s != component.top.name.to_s
-          raise ArgumentError, "Cannot change the top name of a compiled design (#{component.top.name})"
+        if top_name && top_name.to_s != component.top_name
+          raise ArgumentError, "Cannot change the top name of a compiled design (#{component.top_name})"
         end
-
         component
       end
       private :compiled_design
-
-      def mlir_for_verilog(component, top_name:)
-        unit = compiled_design(component, top_name)
-        return unit.mlir if unit
-
-        if component.respond_to?(:to_mlir_hierarchy)
-          component.to_mlir_hierarchy(top_name: top_name)
-        elsif component.respond_to?(:to_ir)
-          component.to_ir(top_name: top_name)
-        elsif component.respond_to?(:to_circt_nodes)
-          CIRCT::Design.from_nodes(component.to_circt_nodes(top_name: top_name), top: top_name).mlir
-        else
-          raise ArgumentError, "Component #{component.inspect} does not support CIRCT MLIR generation"
-        end
-      end
-
-      def firrtl_for_verilog(component, top_name:)
-        unit = compiled_design(component, top_name)
-        return unit.firrtl if unit
-
-        if component.respond_to?(:to_firrtl_hierarchy)
-          component.to_firrtl_hierarchy(top_name: top_name)
-        elsif component.respond_to?(:to_firrtl)
-          component.to_firrtl(top_name: top_name)
-        elsif component.respond_to?(:to_circt_nodes)
-          CIRCT::FIRRTL.generate(component.to_circt_nodes(top_name: top_name))
-        else
-          raise ArgumentError, "Component #{component.inspect} does not support FIRRTL generation"
-        end
-      end
 
       def normalize_verilog_text(text)
         trailing_newline = text.end_with?("\n")
@@ -175,16 +113,8 @@ module RHDL
       end
 
       # Return a typed operation report from verified MLIR text or bytecode.
-      def import_circt_mlir(text, strict: false, top: nil, extern_modules: [], resolve_forward_refs: true,
-                            llhd_only: false)
-        CIRCT::ImportResult.read(
-          text,
-          strict: strict,
-          top: top,
-          extern_modules: extern_modules,
-          resolve_forward_refs: resolve_forward_refs,
-          llhd_only: llhd_only
-        )
+      def import_circt_mlir(text, strict: false, top: nil)
+        CIRCT::ImportResult.read(text, strict: strict, top: top)
       end
 
       def raising_adapter
@@ -215,7 +145,7 @@ module RHDL
       end
 
       def write_circt(component, path:, top_name: nil)
-        File.write(path, circt(component, top_name: top_name))
+        File.write(path, mlir(component, top_name: top_name))
       end
 
       def write_firrtl(component, path:, top_name: nil)
