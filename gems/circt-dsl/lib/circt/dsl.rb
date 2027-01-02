@@ -36,6 +36,7 @@ end
 
 require_relative 'typed/value'
 require_relative 'typed/definition'
+require_relative 'typed/construction'
 require_relative 'typed/hierarchy'
 require_relative 'typed/connections'
 require_relative 'typed/interfaces'
