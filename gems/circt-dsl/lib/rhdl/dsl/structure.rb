@@ -28,7 +28,7 @@ module RHDL
         end
 
         def port(mappings)
-          loc = caller_locations(1, 4).find { |frame| !frame.path.start_with?(__dir__) }
+          loc = caller_locations(1, 4).find { |frame| !frame.path.start_with?(File.dirname(__FILE__)) }
           @_index ||= _instance_defs.to_h { |instance| [instance[:name], instance] }
           mappings.each do |source, dest|
             _connection_defs << {source: source, dest: dest, loc: [loc.path, loc.lineno]}

@@ -128,7 +128,7 @@ module RHDL
         end
 
         def declare(kind, name, positional = nil, type: nil, width: nil, **options)
-          loc = caller_locations(1, 8).find { |frame| !frame.path.start_with?(__dir__) }
+          loc = caller_locations(1, 8).find { |frame| !frame.path.start_with?(File.dirname(__FILE__)) }
           if positional && type
             raise CIRCT::Typed::Error, "Duplicate hardware type for #{name} at #{loc.path}:#{loc.lineno}"
           end
