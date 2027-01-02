@@ -3,7 +3,7 @@
 require 'circt' if ENV['BACKENDS']
 require 'circt/test'
 
-class Composition < CIRCT::TypedRawComponent
+class Composition < CIRCT::Component
   input :select, bool
   input :a, bundle(word: uint(3), tag: vec(2, sint(4)))
   input :b, bundle(word: uint(7), tag: vec(2, sint(8)))
@@ -20,7 +20,7 @@ class Composition < CIRCT::TypedRawComponent
   end
 end
 
-class FlatHandshake < CIRCT::TypedRawComponent
+class FlatHandshake < CIRCT::Component
   flat_io flipped(decoupled(uint(9)))
   io :tx, decoupled(uint(9))
   behavior do
@@ -30,7 +30,8 @@ class FlatHandshake < CIRCT::TypedRawComponent
   end
 end
 
-class VectorClock < CIRCT::TypedComponent
+class VectorClock < CIRCT::Component
+  clocked!
   input :d, uint(5)
   output :q, uint(5)
   output :observed, bool
@@ -43,7 +44,8 @@ class VectorClock < CIRCT::TypedComponent
     second <= child.x
   end
 
-  class EdgeChild < CIRCT::TypedComponent
+  class EdgeChild < CIRCT::Component
+    clocked!
     input :d, uint(5)
     output :x, uint(5)
     behavior do
@@ -94,7 +96,7 @@ def check_composition(backend)
 end
 
 begin
-  Class.new(CIRCT::TypedRawComponent) do
+  Class.new(CIRCT::Component) do
     behavior { without_io { input :forbidden, uint(1) } }
   end.elaborate
   raise 'without_io allowed a port'

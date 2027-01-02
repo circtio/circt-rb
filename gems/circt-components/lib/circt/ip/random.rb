@@ -6,7 +6,8 @@ module CIRCT
   module IP
     # The transition receives and returns a UInt. A reseed on the same edge
     # as an increment has priority, with the optional step applied to it.
-    class PRNG < TypedComponent
+    class PRNG < CIRCT::Component
+      clocked!
       parameter :width, default: 16
       parameter :seed, default: 1
       parameter :step, default: 1

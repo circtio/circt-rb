@@ -8,12 +8,12 @@ module GeneratorTests
   LINK = CIRCT::Typed::Interface.new(
     sink: flipped(decoupled(uint(6))), source: decoupled(uint(6))
   )
-  class Passthrough < CIRCT::TypedRawComponent
+  class Passthrough < CIRCT::Component
     implements LINK, latency: 0
     behavior { source.connect(sink) }
   end
 
-  class Generator < CIRCT::TypedRawComponent
+  class Generator < CIRCT::Component
     input :x, uint(6)
     input :flag, bool
     input :index, uint(3)
@@ -24,10 +24,10 @@ module GeneratorTests
     output :counts, uint(3)
     output :permitted, bool
     behavior do
-      matrix = vec_tabulate(2, 3) { |i, j| x + i * 3 + j }
+      matrix = vec_tabulate(2, 3) { |i, j| x.add_wrap(i * 3).add_wrap(j) }
       samples <= matrix
       repeated <= vec_fill(3) { x.take(2) }
-      progress <= vec_iterate(x, 4) { |v| v + 2 }
+      progress <= vec_iterate(x, 4) { |v| v.add_wrap(2) }
       updated <= x.bit_set(index, flag)
       counts <= cat(pop_count_at_least(2, x), pop_count_greater_than(3, x), pop_count_equal(4, x))
       permitted <= flag.implies(x.extract(0))
@@ -51,7 +51,7 @@ module GeneratorTests
     raise unless Passthrough.interface_properties[:latency] == 0
     raise unless LINK.stub('IdleLink').elaborate.ports.size == 2
     raise unless LINK.external('OffChip').elaborate.module_options[:external][:defname] == 'OffChip'
-    bad = Class.new(CIRCT::TypedRawComponent) do
+    bad = Class.new(CIRCT::Component) do
       io :sink, flipped(decoupled(uint(5)))
       io :source, decoupled(uint(5))
       behavior { source <= sink }

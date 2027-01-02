@@ -3,7 +3,8 @@
 require 'circt' if ENV['BACKENDS']
 require 'circt/test'
 
-class StateBlock < CIRCT::TypedComponent
+class StateBlock < CIRCT::Component
+  clocked!
   WORD = bundle(tag: sint(7), payload: vec(2, uint(80)))
   input :store, bool
   input :address, uint(2)
@@ -19,7 +20,7 @@ class StateBlock < CIRCT::TypedComponent
     n = reg(:n, uint(12))
     storage = memory(:storage, uint(8), depth: 4)
     fixed <= memory(:constant, uint(8), depth: 4, initial: [12, 16, 18, 20])[address]
-    n <= n + 1
+    n <= n.add_wrap(1)
     when_(store) do
       saved.tag <= inword.tag
       saved.payload[address[0]] <= inword.payload[address[0]]
@@ -33,7 +34,8 @@ class StateBlock < CIRCT::TypedComponent
   end
 end
 
-class Startup < CIRCT::TypedComponent
+class Startup < CIRCT::Component
+  clocked!
   input :write_enable, bool
   input :addr, uint(2)
   input :d, StateBlock::WORD

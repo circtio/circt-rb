@@ -5,7 +5,9 @@ require 'open3'
 
 # Exercise filenames formatted from hardware data. Printing and flushing
 # the same file forces CIRCT to lower two uses of the same string.
-class FileLogger < CIRCT::TypedComponent
+class FileLogger < CIRCT::Component
+  module_name 'FileLogger'
+  clocked!
   input :channel, uint(2)
   input :delta, sint(8)
   input :valid, bool
@@ -68,7 +70,8 @@ def test_logger
 end
 test_logger if ARGV.empty? || ARGV.include?('logging')
 
-class ExportCell < CIRCT::TypedRawComponent
+class ExportCell < CIRCT::Component
+  module_name 'ExportCell'
   public_module
   input :d, uint(4)
   output :q, uint(4)
@@ -78,13 +81,15 @@ class ExportCell < CIRCT::TypedRawComponent
   end
 end
 
-class ParametrizedIP < CIRCT::TypedExternal
+class ParametrizedIP < CIRCT::Component
+  module_name 'ParametrizedIP'
   external :Box, parameters: {MASK: raw_param("8'hab"), LARGE: (1 << 70) + 3, GAIN: 1.5, LABEL: 'port'}
   input :d, uint(4)
   output :q, uint(4)
 end
 
-class ExportBoard < CIRCT::TypedRawComponent
+class ExportBoard < CIRCT::Component
+  module_name 'ExportBoard'
   input :payload, uint(4)
   output :result, uint(4)
   behavior do
@@ -99,6 +104,7 @@ class ExportBoard < CIRCT::TypedRawComponent
 end
 
 class MarkerBench < CIRCT::Test::Harness
+  module_name 'MarkerBench'
   test do
     done <= !init
     success <= true
@@ -108,7 +114,7 @@ class MarkerBench < CIRCT::Test::Harness
 end
 
 def test_exports
-  fir = ExportBoard.to_firrtl
+  fir = ExportBoard.export(:firrtl)
   raise fir unless fir.include?("public module Board_ExportCell:") && fir.include?('DedupGroupAnnotation')
   raise fir unless fir.include?('parameter LARGE = 1180591620717411303427')
   sv = ExportBoard.to_verilog

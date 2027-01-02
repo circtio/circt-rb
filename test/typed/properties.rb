@@ -2,7 +2,9 @@
 
 require 'circt'
 
-class ProtocolProperties < CIRCT::TypedComponent
+class ProtocolProperties < CIRCT::Component
+  module_name 'ProtocolProperties'
+  clocked!
   input :req, bool
   input :ack, bool
   behavior do
@@ -24,13 +26,16 @@ class ProtocolProperties < CIRCT::TypedComponent
   end
 end
 
-class ObserveX < CIRCT::TypedRawComponent
+class ObserveX < CIRCT::Component
+  module_name 'ObserveX'
   input :data, uint(4)
   output :unknown, bool
   behavior { unknown <= is_unknown(data) }
 end
 
-class BadWindow < CIRCT::TypedComponent
+class BadWindow < CIRCT::Component
+  module_name 'BadWindow'
+  clocked!
   input :data, bool
   behavior { cover_property(ltl(data).delay_range(2, 1)) }
 end
@@ -49,7 +54,7 @@ rescue CIRCT::Typed::Unsupported => e
   raise unless e.message.include?('circt_isX')
 end
 
-fir = ProtocolProperties.to_firrtl
+fir = ProtocolProperties.export(:firrtl)
 raise 'missing disable until reset' unless fir.include?('circt_has_been_reset')
 ir = ProtocolProperties.export(:hw_mlir)
 sv = ProtocolProperties.to_verilog

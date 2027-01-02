@@ -3,7 +3,7 @@
 ENV['BACKENDS'] ? require('circt') : require('circt/dsl')
 
 module DomainTests
-  class Crossing < CIRCT::TypedRawComponent
+  class Crossing < CIRCT::Component
     input :instream, uint(6)
     input :clk, clock_type
     output :outstream, uint(6)
@@ -25,7 +25,7 @@ module DomainTests
     end
   end
 
-  class Selection < CIRCT::TypedRawComponent
+  class Selection < CIRCT::Component
     input :valid, bool
     input :red, uint(4)
     input :blue, uint(4)
@@ -40,7 +40,7 @@ module DomainTests
   end
 
   def self.reject(pattern, &block)
-    Class.new(CIRCT::TypedRawComponent) { module_name 'Bad'; behavior(&block) }.elaborate
+    Class.new(CIRCT::Component) { module_name 'Bad'; behavior(&block) }.elaborate
     raise "Expected #{pattern}"
   rescue CIRCT::Typed::Error => e
     raise unless pattern.match?(e.message)
@@ -65,7 +65,7 @@ module DomainTests
       a, b = input(:a, uint(4)), output(:b, uint(4))
       associate(a, clock_domain(:bus))
       associate(b, clock_domain(:cpu))
-      b <= a + 1
+      b <= a.add_wrap(1)
     end
     exercise = lambda do |dut|
       dut.poke(:instream, 43).step(:clk).expect(:outstream, 43)
@@ -85,9 +85,9 @@ module DomainTests
     end
     return if engines == [:ruby]
 
-    fir = Crossing.to_firrtl
+    fir = Crossing.export(:firrtl)
     raise 'Missing domain declaration' unless fir.include?('domain ClockDomain:') && fir.include?(' domains [')
-    raise 'Lost domain information on export' unless Selection.to_firrtl.include?('domain Power:')
+    raise 'Lost domain information on export' unless Selection.export(:firrtl).include?('domain Power:')
     # Bypass the Ruby check to prove that native compilation actually asks
     # CIRCT to check the domains on replay.
     bad = fir.sub(/unsafe_domain_cast\(instream, [^)]+\)/, 'instream')

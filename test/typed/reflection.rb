@@ -6,20 +6,22 @@ module ReflectionTests
   extend CIRCT::Typed::Types
   WORD = mixed_vec(uint(3), sint(5))
 
-  class Stage < CIRCT::TypedComponent
+  class Stage < CIRCT::Component
+    clocked!
     parameter :bits, default: 8
     input :advance, bool
     input :d, uint(:bits)
     output :q, uint
     behavior do
       saved = reg(:saved, uint(bits), init: 0)
-      when_(advance) { saved <= d + 1 }.otherwise { saved <= d }
+      when_(advance) { saved <= d.add_wrap(1) }.otherwise { saved <= d }
       q <= saved
       cover(advance, name: :advances)
     end
   end
 
-  class Board < CIRCT::TypedComponent
+  class Board < CIRCT::Component
+    clocked!
     io :sender, flipped(decoupled(WORD))
     output :done, WORD
     behavior do
@@ -34,7 +36,8 @@ module ReflectionTests
     end
   end
 
-  class History < CIRCT::TypedComponent
+  class History < CIRCT::Component
+    clocked!
     input :sample, uint(4)
     input :addr, uint(4)
     output :previous, uint(4)

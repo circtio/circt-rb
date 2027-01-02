@@ -3,7 +3,8 @@
 require 'tmpdir'
 ENV['BACKENDS'] ? require('circt') : require('circt/components')
 
-class ImageBoard < CIRCT::TypedComponent
+class ImageBoard < CIRCT::Component
+  clocked!
   parameter :image, default: [0x0001, 0xcdef, 0x2345, 0xffee]
   parameter :signs, default: [-1, 0, -8, 7]
   input :address, uint(2)
@@ -86,7 +87,7 @@ module ImageTests
     end
     return unless backends.include?(:interpreter)
 
-    fir = ImageBoard.to_firrtl(parameters: params)
+    fir = ImageBoard.export(:firrtl, parameters: params)
     raise 'Leaked an image path' if fir.include?('values.hex') || fir.include?('signs.bin')
     design = CIRCT.compile(fir, frontend: :firrtl)
     CIRCT::Session.open(design, backend: :interpreter) do |dut|

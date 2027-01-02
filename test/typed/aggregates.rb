@@ -12,13 +12,13 @@ module Records
   PACKET = bundle(mode: MODE, data: vec(2, uint(5)), side: mixed_vec(bool, sint(4)))
   CHANNEL = bundle(valid: bool, bits: PACKET, ready: flipped(bool))
 
-  class Stage < CIRCT::TypedRawComponent
+  class Stage < CIRCT::Component
     io :rx, flipped(CHANNEL)
     io :tx, CHANNEL
     behavior { tx <= rx }
   end
 
-  class Link < CIRCT::TypedRawComponent
+  class Link < CIRCT::Component
     parameter :count, default: 2
     io :rx, flipped(CHANNEL)
     io :tx, CHANNEL
@@ -52,7 +52,8 @@ module Records
     end
   end
 
-  class Clocks < CIRCT::TypedComponent
+  class Clocks < CIRCT::Component
+    clocked!
     input :slow, clock
     input :hard_reset, async_reset
     output :fast_count, uint(4)
@@ -64,7 +65,7 @@ module Records
         delayed <= fast
         slow_count <= delayed
       end
-      fast <= fast + 1
+      fast <= fast.add_wrap(1)
       fast_count <= fast
     end
   end

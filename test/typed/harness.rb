@@ -11,14 +11,15 @@ class CountHarness < CIRCT::Test::Harness
     simulation_test :DefaultRun, max_cycles: 5, seed: 33
     simulation_test :Brief, max_cycles: 1
     count = reg(:count, uint(8), init: 0)
-    count <= count + 1
+    count <= count.add_wrap(1)
     done <= (count == limit)
     success <= done & good
     cover(count == 1, name: :started)
   end
 end
 
-class PayloadHarness < CIRCT::TypedComponent
+class PayloadHarness < CIRCT::Component
+  clocked!
   FLAVOR = enum(vanilla: 1, cherry: 4, coffee: 5)
   input :items, vec(3, bundle(token: uint(67), n: sint(5), flavor: FLAVOR))
   input :toggle, bool
@@ -77,10 +78,10 @@ ENV.fetch('BACKENDS', 'ruby').split(',').map(&:to_sym).each do |backend|
   }, backend: backend, seed: 21, max_cycles: 4)
   raise results.inspect unless results.keys == %i[short normal] && results.values.map(&:cycles) == [2, 4]
   raise unless results[:normal].coverage == {'started' => 1} && results[:short].seed == 21
-  must_fail(CIRCT::Test::Failure, /CountHarness.*seed=33.*success/) do
+  must_fail(CIRCT::Test::Failure, /count_harness.*seed=33.*success/) do
     CIRCT::Test.simulate_test(CountHarness, backend: backend, seed: 33, parameters: {good: false}, max_cycles: 5)
   end
-  must_fail(CIRCT::Test::Timeout, /CountHarness.*done/) do
+  must_fail(CIRCT::Test::Timeout, /count_harness.*done/) do
     CIRCT::Test.simulate_test(CountHarness, backend: backend, max_cycles: 1)
   end
   marked = CIRCT::Test.run_test(CountHarness, :DefaultRun, backend: backend, parameters: {limit: 3})

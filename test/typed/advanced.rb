@@ -5,19 +5,23 @@ require 'open3'
 require 'tmpdir'
 
 module Services
-  class Probes < CIRCT::TypedRawComponent
+  class Probes < CIRCT::Component
+    module_name 'Probes'
     input :i, uint(8)
     output :o, uint(8)
     behavior { o <= read_probe(probe(i)) }
   end
 
-  class Pad < CIRCT::TypedRawComponent
+  class Pad < CIRCT::Component
+    module_name 'Pad'
     io :a, analog(4)
     io :b, analog(4)
     behavior { attach(a, b) }
   end
 
-  class FormalSequence < CIRCT::TypedComponent
+  class FormalSequence < CIRCT::Component
+    module_name 'FormalSequence'
+    clocked!
     input :req, bool
     input :ack, bool
     behavior do
@@ -26,7 +30,8 @@ module Services
     end
   end
 
-  class Options < CIRCT::TypedRawComponent
+  class Options < CIRCT::Component
+    module_name 'Options'
     input :a, uint(8)
     output :result, uint(8)
     behavior do
@@ -35,7 +40,8 @@ module Services
     end
   end
 
-  class ConstCheck < CIRCT::TypedRawComponent
+  class ConstCheck < CIRCT::Component
+    module_name 'ConstCheck'
     output :o, uint(8)
     behavior do
       i = wire(:i, const(uint(8)), default: 28)
@@ -43,13 +49,16 @@ module Services
     end
   end
 
-  class Gate < CIRCT::TypedComponent
+  class Gate < CIRCT::Component
+    module_name 'Gate'
+    clocked!
     input :enable, bool
     output :clk, clock
     behavior { clk <= clock_gate(clock, enable) }
   end
 
-  class MuxCell < CIRCT::TypedRawComponent
+  class MuxCell < CIRCT::Component
+    module_name 'MuxCell'
     input :a, uint(8)
     input :b, uint(8)
     input :sel, bool
@@ -57,18 +66,20 @@ module Services
     behavior { o <= mux_cell(sel, a, b) }
   end
 
-  class Example < CIRCT::TypedRawComponent
+  class Example < CIRCT::Component
+    module_name 'Example'
     input :i, uint(8)
     output :o, uint(8)
     behavior do
-      f = (i + 1).named(:temp)
+      f = i.add_wrap(1).named(:temp)
       o <= f
       dont_touch(f)
       no_dedup
     end
   end
 
-  class Invert < CIRCT::TypedExternal
+  class Invert < CIRCT::Component
+    module_name 'Invert'
     input :a, uint(8)
     output :z, uint(8)
     external :Ones, parameters: {N: 8}
@@ -79,7 +90,8 @@ module Services
     SV
   end
 
-  class Enhanced < CIRCT::TypedRawComponent
+  class Enhanced < CIRCT::Component
+    module_name 'Enhanced'
     input :i, uint(8)
     output :o, uint(8)
     output :size, uint(32)
@@ -93,7 +105,9 @@ module Services
     end
   end
 
-  class Diagnostics < CIRCT::TypedComponent
+  class Diagnostics < CIRCT::Component
+    module_name 'Diagnostics'
+    clocked!
     input :mode, bool
     input :d, uint(8)
     output :q, uint(8)
@@ -110,18 +124,21 @@ module Services
     end
   end
 
-  class DefaultUnit < CIRCT::TypedRawComponent
+  class DefaultUnit < CIRCT::Component
+    module_name 'DefaultUnit'
     input :i, uint(8)
     output :o, uint(8)
     behavior { o <= i }
   end
-  class FastUnit < CIRCT::TypedRawComponent
+  class FastUnit < CIRCT::Component
+    module_name 'FastUnit'
     input :i, uint(8)
     output :o, uint(8)
     behavior { o <= ~i }
   end
 
-  class Variant < CIRCT::TypedRawComponent
+  class Variant < CIRCT::Component
+    module_name 'Variant'
     input :i, uint(8)
     output :o, uint(8)
     behavior do
@@ -131,7 +148,9 @@ module Services
     end
   end
 
-  class ContractCheck < CIRCT::TypedRawComponent
+  class ContractCheck < CIRCT::Component
+    module_name 'ContractCheck'
+    public_module false
     parameter :invalid, default: false
     input :i, uint(4)
     output :o, uint(4)
@@ -144,7 +163,8 @@ module Services
     end
   end
 
-  class Caller < CIRCT::TypedRawComponent
+  class Caller < CIRCT::Component
+    module_name 'Caller'
     parameter :unrestricted, default: false
     input :i, uint(4)
     output :o, uint(4)
@@ -156,7 +176,9 @@ module Services
     end
   end
 
-  class Layered < CIRCT::TypedComponent
+  class Layered < CIRCT::Component
+    module_name 'Layered'
+    clocked!
     input :valid, bool
     behavior do
       layer(:Simulation) do
@@ -177,7 +199,7 @@ module Services
   end
 
   def self.test
-    contains(Probes.to_firrtl, 'probe(i)', 'read(')
+    contains(Probes.export(:firrtl), 'probe(i)', 'read(')
     contains(Probes.to_verilog, 'assign o =')
     contains(Pad.to_verilog, 'alias a = b')
     contains(Options.to_verilog, '$value$plusargs')
@@ -185,16 +207,16 @@ module Services
     contains(ConstCheck.to_verilog, "8'h1C")
     contains(FormalSequence.export(:hw_mlir), 'ltl.delay', 'ltl.implication', 'verif.clocked_assert')
     contains(FormalSequence.to_verilog, 'response: assert property', 'disable iff (reset)', 'req |-> ##1 ack')
-    contains(Example.to_firrtl, 'NoDedupAnnotation', 'DontTouchAnnotation', 'node temp')
+    contains(Example.export(:firrtl), 'NoDedupAnnotation', 'DontTouchAnnotation', 'node temp')
     contains(Example.to_verilog, 'temp')
     contains(Gate.export(:hw_mlir), 'seq.clock_gate')
     contains(MuxCell.to_verilog, 'infer_mux_override')
-    contains(Diagnostics.to_firrtl, 'RWProbe<UInt<8>>', 'define observed = rwprobe(sample)', 'force(', 'release(', 'layerblock Debug:', 'class Board')
+    contains(Diagnostics.export(:firrtl), 'RWProbe<UInt<8>>', 'define observed = rwprobe(sample)', 'force(', 'release(', 'layerblock Debug:', 'class Board')
     contains(Diagnostics.export(:hw_mlir), 'om.class private @Board', 'om.object @Board', 'om.constant "alpha"', 'sv.force', 'sv.release')
     contains(Diagnostics.to_verilog, 'force ', 'release ', 'must_enable', 'keep')
-    contains(Variant.to_firrtl, 'instchoice chosen', 'option Core:')
+    contains(Variant.export(:firrtl), 'instchoice chosen', 'option Core:')
     contains(Variant.to_verilog, 'targets$Core$Fast', 'targets$Core$Slow')
-    contains(Layered.to_firrtl, 'layer Simulation', 'layer Checks', 'layer Counters')
+    contains(Layered.export(:firrtl), 'layer Simulation', 'layer Checks', 'layer Counters')
     contains(Layered.export(:firrtl_mlir), 'firrtl.layer')
     %i[ruby interpreter].each do |backend|
       CIRCT::Test.simulate_raw(Variant, backend: backend, choices: {Core: :Fast}) { |dut| dut.poke(:i, 55).expect(:o, 200) }

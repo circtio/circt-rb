@@ -2,7 +2,8 @@
 
 ENV['BACKENDS'] ? require('circt') : require('circt/dsl')
 
-class MemoryPorts < CIRCT::TypedComponent
+class MemoryPorts < CIRCT::Component
+  clocked!
   input :address, uint(3)
   input :target, uint(3)
   input :data, vec(2, uint(8))

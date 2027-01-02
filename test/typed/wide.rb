@@ -2,7 +2,7 @@
 
 ENV['BACKENDS'] ? require('circt') : require('circt/test')
 
-class WidePins < CIRCT::TypedRawComponent
+class WidePins < CIRCT::Component
   input :unsigned_data, uint(129)
   input :signed_data, sint(65)
   output :result, uint

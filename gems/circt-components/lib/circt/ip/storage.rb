@@ -2,7 +2,8 @@
 
 module CIRCT
   module IP
-    class Counter < TypedComponent
+    class Counter < CIRCT::Component
+      clocked!
       parameter :modulus, default: 16
       parameter :start, default: 0
       parameter :stride, default: 1
@@ -20,13 +21,14 @@ module CIRCT
         value <= state
         wrap <= enable & (state == last)
         when_(enable) do
-          next_count = delta.positive? ? state + delta : state - delta.abs
+          next_count = delta.positive? ? state.add_wrap(delta) : state - delta.abs
           state <= mux(state == last, first, next_count)
         end
       end
     end
 
-    class ShiftRegister < TypedComponent
+    class ShiftRegister < CIRCT::Component
+      clocked!
       parameter :type, default: uint(8)
       parameter :latency, default: 1
       parameter :init, default: nil
@@ -39,7 +41,8 @@ module CIRCT
     # The port arrays are generated independently so a single-port SRAM
     # only exposes the controls it actually uses. The shared port's read
     # result is defined only after a read cycle.
-    class SRAM < TypedComponent
+    class SRAM < CIRCT::Component
+      clocked!
       parameter :type, default: uint(8)
       parameter :depth, default: 256
       parameter :read_ports, default: 1

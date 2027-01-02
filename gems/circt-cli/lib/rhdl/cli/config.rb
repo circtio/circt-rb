@@ -112,7 +112,7 @@ module RHDL
           'sequential/register_16bit' => -> { RHDL::HDL::Register.new('reg16', width: 16) },
           'sequential/register_load' => -> { RHDL::HDL::RegisterLoad.new('reg_load', width: 8) },
           'sequential/shift_register' => -> { RHDL::HDL::ShiftRegister.new('shift_reg', width: 8) },
-          'sequential/counter' => -> { RHDL::HDL::Counter.new('counter', width: 8) },
+          'sequential/counter' => -> { RHDL::HDL::Counter.new('counter') },
           'sequential/program_counter' => -> { RHDL::HDL::ProgramCounter.new('pc', width: 16) },
           'sequential/stack_pointer' => -> { RHDL::HDL::StackPointer.new('sp', width: 8) },
 
@@ -198,7 +198,7 @@ module RHDL
           'sequential/register' => -> { RHDL::HDL::Register.new('reg', width: 8) },
           'sequential/register_load' => -> { RHDL::HDL::RegisterLoad.new('reg_load', width: 8) },
           'sequential/shift_register' => -> { RHDL::HDL::ShiftRegister.new('shift_reg', width: 8) },
-          'sequential/counter' => -> { RHDL::HDL::Counter.new('counter', width: 8) },
+          'sequential/counter' => -> { RHDL::HDL::Counter.new('counter') },
           'sequential/program_counter' => -> { RHDL::HDL::ProgramCounter.new('pc', width: 16) },
           'sequential/stack_pointer' => -> { RHDL::HDL::StackPointer.new('sp', width: 8) },
 

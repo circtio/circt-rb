@@ -2,15 +2,15 @@
 
 require 'circt/dsl'
 
-class Widths < CIRCT::TypedRawComponent
+class Widths < CIRCT::Component
   parameter :bits, default: 8
   input :a, uint(:bits)
   input :b, uint(:bits)
   output :wrapped, uint
   output :full, uint
   behavior do
-    wrapped <= a + b
-    full <= a.add_full(b)
+    wrapped <= a.add_wrap(b)
+    full <= a + b
   end
 end
 

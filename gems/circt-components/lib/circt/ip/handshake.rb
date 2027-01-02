@@ -5,7 +5,8 @@ module CIRCT
     # Transfers occur on valid && ready. A zero-depth queue is a wire.
     # Flow bypasses an empty buffer, and pipe permits simultaneous removal
     # and replacement when the buffer is full.
-    class Queue < TypedComponent
+    class Queue < CIRCT::Component
+      clocked!
       parameter :type, default: uint(8)
       parameter :entries, default: 2
       parameter :pipe, default: false
@@ -46,7 +47,7 @@ module CIRCT
         count <= occupancy
         push = enq.fire & !(passing & deq.ready)
         pop = deq.fire & !passing
-        advance = ->(p) { mux(p == n - 1, 0, p + 1) }
+        advance = ->(p) { mux(p == n - 1, 0, p.add_wrap(1)) }
         next_head = advance.call(head)
 
         mem = memory(:ram, param(:type), depth: n, sync: sync, read_under_write: sync ? :new : :undefined)
@@ -64,7 +65,7 @@ module CIRCT
         deq.bits <= (flow ? mux(empty, enq.bits, data) : data)
         when_(push) { tail <= advance.call(tail) }
         when_(pop) { head <= next_head }
-        when_(push != pop) { occupancy <= mux(push, occupancy + 1, occupancy - 1) }
+        when_(push != pop) { occupancy <= mux(push, occupancy.add_wrap(1), occupancy - 1) }
         when_(clear) do
           head <= 0
           tail <= 0
@@ -75,7 +76,8 @@ module CIRCT
 
     # Fixed-priority arbitration. A lock starts on a successful transfer
     # and holds the grant across bubbles until the requested beat count.
-    class Arbiter < TypedComponent
+    class Arbiter < CIRCT::Component
+      clocked!
       parameter :type, default: uint(8)
       parameter :ports, default: 2
       parameter :lock_count, default: 1
@@ -132,7 +134,7 @@ module CIRCT
             take = needs_lock ? instance_exec(out.bits, &needs_lock) : lit(true)
             when_(out.fire & take) do
               held <= chosen
-              beats <= mux(beats == lock_count - 1, 0, beats + 1)
+              beats <= mux(beats == lock_count - 1, 0, beats.add_wrap(1))
             end
           end
           choice = mux(locked, held, choice)
@@ -164,7 +166,8 @@ module CIRCT
       parameters[:explicit_release] = true
     end
 
-    class Pipe < TypedComponent
+    class Pipe < CIRCT::Component
+      clocked!
       parameter :type, default: uint(8)
       parameter :latency, default: 1
       input :enq, -> { valid_io(param(:type)) }

@@ -6,7 +6,8 @@ module Interfaces
   extend CIRCT::Typed::Types
   MODE = enum(idle: 0, issue: 2, done: 5)
 
-  class Adapter < CIRCT::TypedComponent
+  class Adapter < CIRCT::Component
+    clocked!
     io :inlet, flipped(decoupled(bundle(data: uint(8), debug: bool, tag: uint(4))))
     io :outlet, decoupled(bundle(data: uint(6), tag: uint(4)))
     input :code, uint(3)
@@ -28,14 +29,14 @@ module Interfaces
     end
   end
 
-  class Passive < CIRCT::TypedRawComponent
+  class Passive < CIRCT::Component
     input :snapshot, decoupled(uint(3))
     output :echo, decoupled(uint(3))
     behavior { echo.connect(snapshot, mode: :mono) }
   end
 
   def self.reject(pattern, &body)
-    klass = Class.new(CIRCT::TypedRawComponent)
+    klass = Class.new(CIRCT::Component)
     klass.behavior(&body)
     klass.elaborate
     raise "Expected #{pattern.inspect}"

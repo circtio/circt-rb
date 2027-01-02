@@ -4,7 +4,7 @@ module CIRCT
   module Test
     # Hardware tests expose an explicit init signal. The user test runs
     # with init as the default register reset and assertion disable.
-    class Harness < TypedRawComponent
+    class Harness < CIRCT::Component
       input :clock, clock_type
       input :init, bool
       output :done, bool

@@ -4,7 +4,7 @@ ENV['BACKENDS'] ? require('circt') : require('circt/dsl')
 
 module DecodeTest
   extend CIRCT::Typed::Types
-  class Decode < CIRCT::TypedRawComponent
+  class Decode < CIRCT::Component
     input :addr, uint(4)
     input :d, uint(5)
     output :decoded, uint(3)
@@ -26,7 +26,7 @@ module DecodeTest
       decoded <= pla(addr, { '1???' => '1?0', '??1?' => '011', '???1' => '0?1' }, invert: '010')
       members = bit_set(2..8, '11?0', width: 4) - bit_pat('010?')
       hit <= members.matches?(addr)
-      index = sparse_vec(11, {0 => d, 4 => ~d, 9 => d + 1}, default: 11, out_of_bounds: :first)
+      index = sparse_vec(11, {0 => d, 4 => ~d, 9 => d.add_wrap(1)}, default: 11, out_of_bounds: :first)
       one <= index.read(addr, lookup: :one_hot)
       binary <= index[addr]
       chain <= index.read(addr, lookup: :if_else)
@@ -34,7 +34,7 @@ module DecodeTest
       range_data <= data
       range_flag <= selected
       sum, carry = sum_carry(d, addr, 1, d, bits: [addr[0]])
-      total <= sum + carry
+      total <= sum.add_wrap(carry)
       rotated <= d.rotate_left(addr)
       grey <= binary_to_gray(d)
       original <= gray_to_binary(grey)

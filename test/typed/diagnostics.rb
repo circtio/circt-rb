@@ -5,13 +5,14 @@ ENV['BACKENDS'] ? require('circt') : require('circt/dsl')
 module TypedDiagnostics
   extend CIRCT::Typed::Types
 
-  class Consumer < CIRCT::TypedRawComponent
+  class Consumer < CIRCT::Component
     input :data, uint(4)
     output :q, uint(4)
     behavior { q <= data }
   end
 
-  class Incomplete < CIRCT::TypedComponent
+  class Incomplete < CIRCT::Component
+    clocked!
     input :valid, bool
     input :d, uint(8)
     output :q, uint(8)
@@ -22,7 +23,8 @@ module TypedDiagnostics
     end
   end
 
-  class Envelope < CIRCT::TypedComponent
+  class Envelope < CIRCT::Component
+    clocked!
     input :d, uint(8)
     output :q, uint(8)
     behavior do
@@ -33,7 +35,7 @@ module TypedDiagnostics
     end
   end
 
-  class Invalidated < CIRCT::TypedRawComponent
+  class Invalidated < CIRCT::Component
     input :use, bool
     output :data, vec(2, uint(4))
     behavior do
@@ -46,7 +48,7 @@ module TypedDiagnostics
   end
 
   def self.reject(error, &body)
-    klass = Class.new(CIRCT::TypedRawComponent)
+    klass = Class.new(CIRCT::Component)
     klass.behavior(&body)
     klass.elaborate
     raise "Accepted invalid design, expected #{error.inspect}"
@@ -65,7 +67,7 @@ module TypedDiagnostics
       when_(p) { q <= true }
     end
     reject(/Unconnected.*\[1\]/) { output(:q, vec(2, uint(4)))[0] <= 1 }
-    reject(/read-only/) { input(:d, bool) <= 0 }
+    reject(/read-only/) { connect(input(:d, bool), 0) }
     reject(/Cannot connect/) { output(:q, uint(3)) <= lit(-1) }
     reject(/enum/) { output(:q, enum(one: 1, three: 3)) <= 2 }
     reject(/enum/) { output(:q, enum(:a, :b)) <= :unused }

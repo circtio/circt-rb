@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
 # The native compiler and Ruby frontend work together even when a consumer
-# has no reference simulator installed. Exercise both public Ruby APIs.
+# has no reference simulator installed. Exercise inferred and explicit declarations.
 require 'circt/dsl'
 
-class LegacyXor < CIRCT::Component
+class UnannotatedXor < CIRCT::Component
   parameter :bits, default: 8
   input :a, width: :bits
   input :b, width: :bits
@@ -12,11 +12,11 @@ class LegacyXor < CIRCT::Component
   behavior { y <= a ^ b }
 end
 
-class TypedXor < CIRCT::TypedRawComponent
+class AnnotatedXor < CIRCT::Component
   parameter :bits, default: 8
-  input :a, uint(:bits)
-  input :b, uint(:bits)
-  output :y, uint(:bits)
+  input :a, type: uint(:bits)
+  input :b, width: :bits, type: :uint
+  output :y, type: uint(:bits)
   behavior { y <= a ^ b }
 end
 
@@ -25,7 +25,7 @@ if ARGV.include?('--isolated')
   abort 'DSL loaded a compiler at declaration' if defined?(CIRCT::Compiler)
 end
 
-[LegacyXor, TypedXor].each do |generator|
+[UnannotatedXor, AnnotatedXor].each do |generator|
   # The first direct call must activate the compiler on its own, without
   # requiring circt/core or relying on a component method to load it first.
   design = CIRCT.compile(generator, frontend: :ruby, parameters: {bits: 5}, fresh: true)
@@ -37,4 +37,4 @@ end
 
 abort 'Compiled through the Ruby interpreter' if defined?(CIRCT::Typed::Frame) || defined?(CIRCT::Sim::Simulator)
 abort 'Activated the Ruby simulator' if Gem.loaded_specs.key?('circt-sim-ruby')
-puts 'Compiled both Ruby syntaxes without the Ruby simulator.'
+puts 'Compiled unannotated and annotated hardware without the Ruby simulator.'

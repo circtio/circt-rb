@@ -5,7 +5,8 @@ require 'circt/test'
 require 'stringio'
 require 'tmpdir'
 
-class GuardedChild < CIRCT::TypedComponent
+class GuardedChild < CIRCT::Component
+  clocked!
   input :request, bool
   input :amount, uint(8)
   output :done, bool
@@ -21,7 +22,8 @@ class GuardedChild < CIRCT::TypedComponent
   end
 end
 
-class Checker < CIRCT::TypedComponent
+class Checker < CIRCT::Component
+  clocked!
   input :msg, bundle(valid: bool, amount: uint(8))
   input :finish, bool
   input :fail_next, bool

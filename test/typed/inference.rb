@@ -2,7 +2,8 @@
 
 ENV['BACKENDS'] ? require('circt') : require('circt/dsl')
 
-class Inference < CIRCT::TypedComponent
+class Inference < CIRCT::Component
+  clocked!
   input :a, uint(3)
   input :b, uint(11)
   input :pick, bool
@@ -20,11 +21,11 @@ class Inference < CIRCT::TypedComponent
   output :early_slice, uint
   behavior do
     temp = wire(:temp, uint)
-    early_sum <= temp + a
+    early_sum <= temp.add_wrap(a)
     early_wide <= temp.add_full(a)
     early_product <= temp * a.as_sint
     early_cat <= cat(temp, a)
-    early_shift <= (temp << a) >> 1
+    early_shift <= temp.shift_left_full(a).shift_right_narrow(1)
     early_select <= mux(pick, temp, a)
     early_slice <= temp.bits(9, 5)
     w = reg(:w, uint, init: 0)
@@ -32,7 +33,7 @@ class Inference < CIRCT::TypedComponent
     w <= b
     delayed <= temp
     temp <= a
-    shifted <= temp << 1
+    shifted <= temp.shift_left_full(1)
     when_(pick) { temp <= b }
     lanes[0].data <= a
     lanes[1].data <= b

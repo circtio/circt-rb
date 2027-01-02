@@ -9,7 +9,7 @@ require_relative 'consumer'
 sdk = File.expand_path('..', __dir__)
 root = Bundler.root.to_s
 system(PackageConsumer::CLEAN_ENV, RbConfig.ruby, File.join(__dir__, 'reference_shell.rb'), exception: true) if root == sdk
-tests = root == sdk ? %w[entrypoints.rb cli_installed.rb] : %w[installed.rb]
+tests = root == sdk ? %w[entrypoints.rb cli_installed.rb single_elaboration.rb storage.rb vector_ports.rb] : %w[installed.rb]
 if root == sdk
   require_relative 'typed_suite'
   TypedSuite.verify!

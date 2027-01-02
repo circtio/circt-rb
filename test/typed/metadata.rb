@@ -2,7 +2,7 @@
 
 ENV['BACKENDS'] ? require('circt') : require('circt/components')
 
-class MetadataBench < CIRCT::TypedRawComponent
+class MetadataBench < CIRCT::Component
   parameter :words, default: 256
   input :source, uint(8)
   output :sink, uint(8)
@@ -25,7 +25,7 @@ class MetadataBench < CIRCT::TypedRawComponent
   end
 end
 
-class MultiBank < CIRCT::TypedRawComponent
+class MultiBank < CIRCT::Component
   input :d, uint(8)
   output :q, uint(8)
   behavior do
@@ -69,7 +69,7 @@ raise unless sram.elaborate.native_graph[:modules].last[:objects].empty?
 puts 'Checked property values, static assertions and SRAM descriptions in Ruby.'
 
 if ENV.fetch('BACKENDS', 'ruby').split(',').any? { |name| name != 'ruby' }
-  firrtl = MetadataBench.to_firrtl
+  firrtl = MetadataBench.export(:firrtl)
   %w[propassert integer_add integer_mul integer_and integer_not integer_or integer_shr integer_shl
      prop_eq bool_and bool_or bool_xor list_concat string_concat].each do |op|
     raise "Missing #{op}" unless firrtl.include?(op)
