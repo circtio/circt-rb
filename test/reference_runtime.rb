@@ -152,5 +152,18 @@ pipe.set_input(:rst_n, 0)
 pipe.propagate
 raise 'Pipeline ignored asynchronous reset' unless pipe.get_output(:q).zero?
 
+class RouterWidths < CIRCT::Component
+  parameter :inputs, default: 4
+  parameter :outputs, default: -> { @inputs + 1 }
+  parameter :cycle, default: 7
+  input :x, width: :inputs
+  output :y, width: :outputs
+  behavior { y <= x + param(:cycle) }
+end
+
+router = RouterWidths.new(inputs: 5)
+router.poke(:x, 31).evaluate.expect(:y, 38)
+raise 'Parameters replaced the simulator state' unless router.cycle.zero? && router.parameter_values[:cycle] == 7
+
 abort 'Reference loaded a compiler' if defined?(RHDL::Codegen) || defined?(RHDL::Synth) || defined?(Fiddle)
 puts 'Checked late-bound case logic, enabled memory, state machines and a two-stage register pipeline.'

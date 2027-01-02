@@ -25,7 +25,8 @@ module CIRCT
       @frame.component = self
       @inputs, @outputs, @internal_signals, @subcomponents = {}, {}, {}, {}
       @output_pins = []
-      definition.params.each { |key, value| instance_variable_set(:"@#{key}", value) }
+      # Parameters belong to the definition. A generator may legitimately
+      # call its parameters inputs, outputs or cycle.
       definition.ports.each do |key, port|
         port.type.each_leaf do |path, leaf, _|
           pin = path.empty? ? key : [key, *path].join('_').to_sym
