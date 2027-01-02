@@ -83,6 +83,15 @@ module CIRCT
         self
       end
 
+      # Drain verification records without settling or committing staged inputs.
+      def events
+        request(op: 'events').map do |record|
+          event = record.transform_keys(&:to_sym)
+          event[:args] = event.fetch(:args).map { |value| value && Integer(value, 10) }
+          event
+        end
+      end
+
       def snapshot
         evaluate unless @pending.empty?
         request(op: 'snapshot')

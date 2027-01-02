@@ -44,3 +44,23 @@ Use `run(inputs:, outputs:, commit:)` for one named request, `vectors` for a lis
 `snapshot` and `restore` save and restore session state. The raw session's
 `reset` returns to power-on state. A component's `reset` pulses the design's
 reset pin.
+
+## Read verification events
+
+On a raw session, `session.events` returns pending verification records in
+order and clears the queue. Each hash has symbol keys. For example, a nested
+`printf` might yield the following record.
+
+```ruby
+{kind: 'printf', path: 'unit.trace', name: 'trace', message: 'q=%d',
+ args: [42], code: 0, loc: ['counter.rb', 12]}
+```
+
+Events capture values just before a committed rising edge. Arguments are
+integers or `nil` for unknown values. A missing source location gives `loc: nil`.
+Failed assertions and assumptions, coverage hits, prints and stops are
+reported as records. Read them regularly during long runs. The queue holds
+up to 4,096 events and rejects an edge that would exceed its event or
+payload limit. Snapshots preserve the queue and `reset` clears it. For
+automatic assertion failures, logging and coverage counters, use the
+component's `simulate` interface.

@@ -40,6 +40,31 @@ module GraphInterpreterTest
     end
   end
 
+  class Recorded < CIRCT::Component
+    clocked!
+    input :d, sint(129)
+    output :q, sint(129)
+    behavior do
+      q <= reg_next(d)
+      printf('q=%d d=%d', q, d, name: :trace)
+      assert(d != 1, 'bad data', name: :check)
+      assume(d != 1, 'bad stimulus', name: :stimulus)
+      cover(d == 1, name: :one)
+      when_(d == 1) { stop(17, name: :halt) }
+    end
+  end
+
+  class Recorder < CIRCT::Component
+    clocked!
+    input :d, sint(129)
+    output :q, sint(129)
+    behavior do
+      child = instance(:unit, Recorded)
+      child.d <= d
+      q <= child.q
+    end
+  end
+
   module_function
 
   def reject(error)
@@ -81,6 +106,7 @@ module GraphInterpreterTest
     model.close
     model.close
     reject(Graph::Error) { model.run }
+    reject(Graph::Error) { model.events }
 
     handle = nil
     reject(ArgumentError) do
@@ -143,6 +169,34 @@ module GraphInterpreterTest
     arithmetic.simulate(backend: :ruby) { |dut| raise unless dut.backend == :ruby }
   end
 
+  def raw_events
+    graph = Recorder.elaborate.native_graph
+    checks = graph.fetch(:modules).first.fetch(:body).select { |op| op[:op] == :verify }
+    location = checks.first.fetch(:loc)
+    checks.last.delete(:loc) # Source locations are optional on portable graphs.
+    Graph.open(graph) do |model|
+      wide = -(1 << 128) + 7
+      model.poke(:d, wide).poke(:clock, 1).evaluate
+      raise 'Evaluation emitted events without a commit' unless model.events.empty?
+      model.commit.commit
+      trace = {kind: 'printf', name: 'trace', path: 'unit.trace', loc: location,
+               message: 'q=%d d=%d', code: 0, args: [nil, wide]}
+      raise 'Expected one pre-edge trace' unless model.events == [trace] && model.events.empty?
+      model.poke(:d, 1)
+      raise unless model.events.empty?
+      model.step
+      saved = model.snapshot
+      events = model.events
+      raise events.inspect unless events.map { |event| event[:kind] } == %w[printf assert assume cover stop]
+      raise unless events.first == trace.merge(args: [wide, 1])
+      raise unless events[1][:message] == 'bad data' && events[2][:message] == 'bad stimulus'
+      raise unless events.last.values_at(:path, :args, :code, :loc) == ['unit.halt', [], 17, nil]
+      raise unless model.restore(saved).events == events
+      raise unless model.restore(saved).reset.events.empty?
+      raise unless model.step(inputs: {reset: 1, d: 1}).events.empty?
+    end
+  end
+
   def generated_clock
     %i[ruby graph].each do |backend|
       GeneratedClock.elaborate.simulate(backend: backend) do |dut|
@@ -183,7 +237,8 @@ end
 vectors = GraphInterpreterTest.replay
 GraphInterpreterTest.handles
 GraphInterpreterTest.hardware
+GraphInterpreterTest.raw_events
 GraphInterpreterTest.generated_clock
 GraphInterpreterTest.classic
 abort 'Graph interpreter loaded a compiler or compiled backend' if defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
-puts "Verified #{vectors} graph vectors, raw graph handles and Ruby components."
+puts "Verified #{vectors} graph vectors, raw handles, verification events and Ruby components."
