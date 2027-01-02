@@ -24,7 +24,6 @@ module RHDL
       return if @compiler_loaded
       raise LoadError, 'Compilation is unavailable in the minimal Ruby runtime' if RHDL.minimal_runtime?
       require 'circt/core'
-      require 'rhdl/synth'
       @compiler_loaded = true
     rescue LoadError => error
       raise unless error.path == 'circt/core'

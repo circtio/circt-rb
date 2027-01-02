@@ -15,11 +15,15 @@ module CIRCT
     # The same aggregate traversal is used for the reference interpreter
     # and the leaf pins of a compiled model.
     module PortAccess
-      def port_type(name) = definition.ports.fetch(name.to_sym).type
+      def port_type(name)
+        port, path = pin(name)
+        port.type[*path]
+      end
       def port_width(name) = port_type(name).width
 
       def pin(name)
         root, *path = Array(name)
+        root, *path = definition.pin_aliases[root.to_sym] if path.empty? && definition.pin_aliases.key?(root.to_sym)
         port = definition.ports.fetch(root.to_sym) { raise Error, "Unknown port #{root}" }
         [port, port.type.canonical_path(path)]
       end

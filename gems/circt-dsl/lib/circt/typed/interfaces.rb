@@ -130,7 +130,7 @@ module CIRCT
 
       def external(name, rtl: nil, parameters: {})
         interface = self
-        Class.new(TypedExternal) do
+        Class.new(Component) do
           module_name name
           implements interface
           external name, parameters: parameters
@@ -140,7 +140,7 @@ module CIRCT
 
       def stub(name)
         interface = self
-        Class.new(TypedRawComponent) do
+        Class.new(Component) do
           module_name name
           implements interface
           behavior do
@@ -155,7 +155,8 @@ module CIRCT
 
       def wrap(name, generator, **parameters)
         interface = self
-        Class.new(generator.clocked? ? TypedComponent : TypedRawComponent) do
+        Class.new(Component) do
+          clocked! if generator.clocked?
           module_name name
           implements interface, **generator.interface_properties
           behavior do
@@ -181,7 +182,7 @@ module CIRCT
     end
   end
 
-  class TypedRawComponent
+  class Component
     class << self
       def implements(interface, **properties)
         raise Typed::Error, 'Expected a hardware interface' unless interface.is_a?(Typed::Interface)

@@ -172,7 +172,7 @@ module CIRCT
     end
   end
 
-  class TypedRawComponent
+  class Component
     def self.mirror(**options) = elaborate(**options).mirror
   end
 end

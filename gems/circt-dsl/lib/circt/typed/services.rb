@@ -3,14 +3,16 @@
 module CIRCT
   # A typed black-box interface. The implementation may come from the
   # downstream project or be supplied inline as a SystemVerilog file.
-  class TypedExternal < TypedRawComponent
+  class Component
     class << self
       def raw_param(text)
         raise Typed::Error, 'Expected a single-line parameter' unless text.is_a?(String) && !text.empty? && !text.match?(/[[:cntrl:]]/)
         {raw: text.dup.freeze}.freeze
       end
 
-      def external(defname, parameters: {})
+      def external? = defined?(@defname)
+
+      def external(defname = module_name, parameters: {})
         @defname, @external_parameters = defname, parameters
       end
 
@@ -57,7 +59,7 @@ module CIRCT
         @variants, @layers, @option_groups, @declared_layers = {}, {}, {}, []
         @objects, @annotations, @special, @tests = [], [], [], []
         @property_assertions = []
-        @special << :external if @klass <= TypedExternal
+        @special << :external if @klass.external?
       end
 
       def export(target, bound: nil)
@@ -67,7 +69,7 @@ module CIRCT
       end
 
       def module_options
-        external = @klass.external_definition(self) if @klass <= TypedExternal
+        external = @klass.external_definition(self) if @klass.external?
         options = {objects: @objects, annotations: @annotations, external: external}
         options[:property_assertions] = @property_assertions unless @property_assertions.empty?
         options[:domains] = domain_graph if @domains
@@ -113,7 +115,7 @@ module CIRCT
         shape = ->(mod) { mod.ports.transform_values { |v| [v.direction, v.type.wire_type] } }
         actual = shape.call(@children.fetch(inst.id))
         alternatives = choices.merge(nil => default).transform_values do |generator|
-          raise Error, 'Expected typed instance alternatives' unless generator.is_a?(Class) && generator <= TypedRawComponent
+          raise Error, 'Expected typed instance alternatives' unless generator.is_a?(Class) && generator <= Component
           mod = generator == chosen ? @children.fetch(inst.id) : child_definition(generator, params)
           raise Error, "Incompatible #{option} interface on #{mod.name}" unless shape.call(mod) == actual
           mod

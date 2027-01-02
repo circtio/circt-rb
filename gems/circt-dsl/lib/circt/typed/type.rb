@@ -46,6 +46,10 @@ module CIRCT
       def reset? = %i[reset async_reset bool].include?(kind)
 
       def with(width: @bits, flip: @flip, length: @length, element: @element, fields: @fields, const: @const)
+        if width == @bits && flip == @flip && length == @length && element.equal?(@element) &&
+           fields.equal?(@fields) && const == @const
+          return self
+        end
         Type.new(kind, width: width, flip: flip, length: length, element: element, fields: fields, codes: codes, layer: layer, const: const)
       end
 
@@ -55,6 +59,7 @@ module CIRCT
       end
 
       def resolve(context)
+        return self if !element && !fields && (@bits.is_a?(Integer) || @bits.nil?)
         dimension = lambda do |expr|
           case expr
           when Symbol then context.param(expr)

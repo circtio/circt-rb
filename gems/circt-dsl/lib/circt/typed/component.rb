@@ -13,24 +13,21 @@ module CIRCT
     end
   end
 
-  # Raw components have only the ports the author declares. A generator can
-  # use ordinary Ruby loops and conditionals for elaboration-time decisions.
-  class TypedRawComponent
-    extend RHDL::DSL::InstanceFactory
-    extend Typed::Types
-    include Typed::PortAccess
-
+  # Only declared ports are present by default. A generator may opt into
+  # implicit clock/reset ports, inherited by its subclasses.
+  class Component
     class << self
-      def clocked? = false
+      def clocked! = (@clocked = true)
+      def clocked? = @clocked || (superclass.respond_to?(:clocked?) && superclass.clocked?)
       def clock = clock_type
       def reset = reset_type
 
-      def parameters = (@parameters ||= inherited_list(:parameters, {}))
-      def declarations = (@declarations ||= inherited_list(:declarations, []))
-      def blocks = (@blocks ||= inherited_list(:blocks, []))
+      def reset_kind
+        @reset_kind || (superclass.reset_kind if superclass.respond_to?(:reset_kind))
+      end
 
-      def inherited_list(key, empty)
-        superclass.respond_to?(key) ? superclass.public_send(key).dup : empty
+      def require_reset(kind)
+        @reset_kind = {sync: bool, async: async_reset}.fetch(kind)
       end
 
       def public_module(value = true)
@@ -39,44 +36,42 @@ module CIRCT
 
       def public_module?
         return @public_module if defined?(@public_module)
-        superclass.respond_to?(:public_module?) && superclass.public_module?
+        !superclass.respond_to?(:public_module?) || superclass.public_module?
       end
 
       def module_name(value = nil)
         @module_name = value.to_s if value
-        @module_name || name&.split('::')&.last || 'Anonymous'
+        @module_name || verilog_module_name
       end
 
-      def parameter(key, default:)
-        raise Typed::Error, "Duplicate parameter #{key}" if parameters.key?(key.to_sym)
-        parameters[key.to_sym] = default
+      def verilog_module_name
+        parts = name.to_s.split('::').reject { |p| %w[RHDL HDL Examples].include?(p) }
+        parts.empty? ? 'Anonymous' : parts.map(&:underscore).join('_')
       end
 
-      %i[input output io wire reg].each do |kind|
-        define_method(kind) do |name, type, **options|
-          loc = caller_locations(1, 1).first
-          declarations << [kind, name, type, options, [loc.path, loc.lineno]]
+      def simulation_callback
+        %i[propagate setup_ports].each do |key|
+          next unless method_defined?(key)
+          callback = instance_method(key)
+          return callback if callback.owner.is_a?(Class) && ![Component, SequentialComponent].include?(callback.owner)
         end
+        nil
       end
 
-      def flat_io(type, prefix: '')
-        loc = caller_locations(1, 1).first
-        declarations << [:flat_io, nil, type, {prefix: prefix}, [loc.path, loc.lineno]]
+      def simulation_only?
+        !behavior_defined? && !sequential_defined? && !state_machine_defined? && !structure_defined? &&
+          _memories.empty? && _lookup_tables.empty? && !simulation_callback.nil?
       end
 
-      def behavior(&block)
-        raise Typed::Error, 'Expected a hardware generation block' unless block
-        blocks << block
+      def elaborate(top_name: nil, choices: {}, layers: nil, memory_data: {}, **parameters)
+        Typed::Definition.new(self, parameters, top_name: top_name, choices: choices,
+                              layers: layers, memory_data: memory_data)
       end
 
-      def elaborate(top_name: nil, choices: {}, layers: nil, **parameters)
-        Typed::Definition.new(self, parameters, top_name: top_name, choices: choices, layers: layers)
-      end
-
-      def to_circt_design(top_name: nil, parameters: {}, fresh: false, choices: {}, layers: nil)
-        # Always run generators, including mutable Ruby closures, before
-        # letting the native core look up a verified compilation.
-        elaborate(top_name: top_name, choices: choices, layers: layers, **parameters).compile
+      def to_circt_design(top_name: nil, parameters: {}, fresh: false, choices: {}, layers: nil, memory_data: {})
+        RHDL::DSL.require_compiler!
+        Design.compile(self, top_name: top_name, parameters: parameters, fresh: fresh,
+                       choices: choices, layers: layers, memory_data: memory_data)
       end
 
       def export(target, top_name: nil, parameters: {}, choices: {}, layers: nil)
@@ -88,7 +83,6 @@ module CIRCT
         Typed::Proof.new(dut.export(:bmc, bound: bound))
       end
 
-      def to_firrtl(**options) = export(:firrtl, **options)
       def to_mlir_hierarchy(**options) = to_circt_design(**options).mlir
 
       def to_verilog(extra_args: [], **options)
@@ -108,24 +102,8 @@ module CIRCT
     def parameter_values = @definition.params
 
     def to_circt_design(top_name: nil, fresh: false)
-      return @definition.compile if !top_name || top_name.to_s == @definition.name
-      self.class.to_circt_design(top_name: top_name, parameters: parameter_values, fresh: fresh)
-    end
-  end
-
-  # Top-level reset is synchronous by default. Child resets are inferred
-  # from the context unless the generator requests a specific kind.
-  class TypedComponent < TypedRawComponent
-    class << self
-      def clocked? = true
-      def reset_kind
-        return @reset_kind if @reset_kind
-        superclass.reset_kind if superclass.respond_to?(:reset_kind)
-      end
-
-      def require_reset(kind)
-        @reset_kind = { sync: bool, async: async_reset }.fetch(kind)
-      end
+      RHDL::DSL.require_compiler!
+      Design.compile_instance(self, top_name: top_name, fresh: fresh)
     end
   end
 end

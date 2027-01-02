@@ -41,7 +41,7 @@ module CIRCT
               end
               pins[pin] = loc
             end
-            next if @klass <= TypedExternal || leaf.kind == :analog
+            next if @klass.external? || leaf.kind == :analog
             next if kind != :wire && Typed.input_leaf?(value, path)
             next if assigned.key?([id, *path])
             address = [item[:name], *path].map.with_index { |k, i| i.zero? ? k : "[#{k}]" }.join

@@ -1,25 +1,25 @@
 # frozen_string_literal: true
 
 require 'circt/namespace'
-require 'rhdl/dsl'
+require 'rhdl/support/concern'
 require 'rhdl/support/inflections'
-require 'rhdl/dsl/codegen'
-require 'rhdl/dsl/component'
-require 'rhdl/dsl/bundle_type'
 require 'rhdl/examples'
-
-module RHDL
-  class Component
-    include DSL
-    include DSL::Behavior
-  end
-end
+require 'rhdl/dsl/loaders'
+require_relative 'typed/type'
+require_relative 'typed/port_access'
+require 'rhdl/dsl/ports'
+require 'rhdl/dsl/structure'
+require 'rhdl/dsl/vec'
+require 'rhdl/dsl/bundle'
+require 'rhdl/dsl/bundle_type'
+require 'rhdl/dsl/behavior'
+require 'rhdl/dsl/bit_range'
+require 'rhdl/dsl/sequential'
+require 'rhdl/dsl/memory'
+require 'rhdl/dsl/state_machine'
+require 'rhdl/dsl/component'
 
 module CIRCT
-  DSL = RHDL::DSL
-  Component = Sim::Component
-  SequentialComponent = Sim::SequentialComponent
-
   # Preserve CIRCT.compile for programs requiring only circt/dsl. The
   # singleton method defined by circt/core takes precedence once loaded.
   unless RHDL.minimal_runtime? || respond_to?(:compile)
@@ -34,7 +34,6 @@ module CIRCT
   end
 end
 
-require_relative 'typed/type'
 require_relative 'typed/value'
 require_relative 'typed/definition'
 require_relative 'typed/connections'
@@ -42,7 +41,7 @@ require_relative 'typed/interfaces'
 require_relative 'typed/inference'
 require_relative 'typed/validation'
 require_relative 'typed/memory'
-require_relative 'typed/port_access'
+require_relative 'typed/storage'
 require_relative 'typed/component'
 require_relative 'typed/session'
 require_relative 'typed/utilities'

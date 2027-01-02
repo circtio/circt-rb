@@ -9,10 +9,16 @@ module CIRCT
       include Types
       attr_reader :checks, :name, :params, :items, :values, :types, :ports, :body, :drivers, :children, :klass, :loc
 
-      def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil, prefix: '')
+      attr_reader :pin_aliases, :port_defaults, :state_registers, :latches, :memory_data
+
+      def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil, prefix: '',
+                     memory_data: {}, specializations: {})
+        @specializations = specializations
+        @memory_data = memory_data
+        @state_registers, @latches, @pin_aliases, @port_defaults = {}, {}, {}, {}
         @klass = klass
         @module_prefix = prefix
-        @name = (top_name || (klass <= TypedExternal ? klass.module_name : prefix + klass.module_name)).to_s
+        @name = (top_name || (klass.external? ? klass.module_name : prefix + klass.module_name)).to_s
         @items, @types, @values, @body, @branches = [], [], [], [], []
         @names, @ports, @children, @drivers = {}, {}, {}, {}
         @checks = []
@@ -20,29 +26,35 @@ module CIRCT
         @current = @body
         @unsized = {}
         @ancestors = ancestors
-        @params = {}
-        unknown = given.keys - klass.parameters.keys
-        raise Error, "#{name}: unknown parameters #{unknown.join(', ')}" unless unknown.empty?
-        klass.parameters.each do |k, default|
-          @params[k] = given.fetch(k) { default.is_a?(Proc) ? instance_exec(&default) : default }
-        end
-        @params.freeze
+        bindings = klass.bind(given)
+        @params = bindings.params
         signature = [klass, @params]
         raise Error, "Recursive instantiation of #{name}" if ancestors.include?(signature)
         @ancestors = ancestors + [signature]
-        @loc = klass.blocks.first&.source_location || klass.declarations.first&.last
+        @loc = klass.blocks.first&.source_location || klass.declarations.first&.loc
         if klass.clocked?
           declare(:input, :clock, clock_type, loc: @loc)
           declare(:input, :reset, klass.reset_kind || (ancestors.empty? ? bool : reset_type), loc: @loc)
         end
-        klass.declarations.each do |op, key, type, options, origin|
-          ty = type.is_a?(Proc) ? instance_exec(&type) : type
-          declare(op, key, ty, **options, loc: origin)
+        klass.declarations.each do |decl|
+          type = decl.resolve(bindings)
+          # Generated modules can redeclare a scalar pin. The first binding
+          # determines that pin's type throughout the entire definition.
+          if %i[input output].include?(decl.kind) && (pin = @ports[decl.name])
+            next if !type.aggregate? && !pin.type.aggregate? && @items[pin.id][:op] == decl.kind
+          end
+          declare(decl.kind, decl.name, type, **decl.options, loc: decl.loc, resolved: true)
+          default = decl.options[:default]
+          if !default.nil? && decl.kind == :input
+            @port_defaults[decl.name] = bindings.default(default, type.width)
+          end
         end
+        declare_storage
         klass.blocks.each { |block| instance_exec(&block) }
+        connect_storage
         infer_widths
         klass.interface&.validate!(self)
-        validate_connections
+        validate_connections unless klass.simulation_only?
         infer_domains if @domains
         validate_selections if ancestors.empty?
       rescue Error => e
@@ -53,25 +65,41 @@ module CIRCT
       end
 
       def param(key) = @params.fetch(key.to_sym)
-      def [](name) = @names.fetch(name.to_sym) { raise Error, "Unknown signal #{name}" }
+      def [](name)
+        key = name.to_sym
+        return @names[key] if @names.key?(key)
+        root, *path = @pin_aliases.fetch(key) { raise Error, "Unknown signal #{name}" }
+        @names[key] = path.reduce(@names.fetch(root), :[])
+      end
       def clock = @current_clock || self[:clock]
       def reset = @current_reset || self[:reset]
 
       def method_missing(method, *args, &block)
-        return @names[method] if args.empty? && !block && @names.key?(method)
+        return self[method] if args.empty? && !block && (@names.key?(method) || @pin_aliases.key?(method))
         return @params[method] if args.empty? && !block && @params.key?(method)
         super
       end
 
-      def respond_to_missing?(method, priv = false) = @names.key?(method) || @params.key?(method) || super
+      def respond_to_missing?(method, priv = false) = @names.key?(method) || @pin_aliases.key?(method) || @params.key?(method) || super
 
       def origin
+        return @current_origin if @current_origin
         # Skip SDK frames, but keep calls inside helpers in the user's own file.
         caller_locations(2, 20).each do |frame|
           next if frame.path.start_with?(__dir__)
           return [frame.path, frame.lineno]
         end
         @loc
+      end
+
+      def dispatch_add(lhs, rhs)
+        raise Error, "Recursive addition hook at #{origin.join(':')}" if @adding
+        @adding = true
+        begin
+          owned(@klass.add(lhs, rhs))
+        ensure
+          @adding = false
+        end
       end
 
       def add(type, direction: :source, root: nil, path: [], loc: origin, **item)
@@ -81,6 +109,7 @@ module CIRCT
           key = item[:name].to_sym
           raise Error, "Invalid name #{key}" unless key.to_s.match?(/\A[a-zA-Z_]\w*\z/)
           raise Error, "Duplicate name #{key}" if @names.key?(key)
+          raise Error, "Duplicate flattened port #{key} at #{loc.join(':')}" if @pin_aliases.key?(key)
           @names[key] = value
           # Private Kernel names such as load and select are common pins.
           # Keep the original Ruby method for calls that take arguments.
@@ -97,9 +126,9 @@ module CIRCT
         value
       end
 
-      def declare(op, name, type, loc: origin, **opts)
+      def declare(op, name, type, loc: origin, resolved: false, default: nil, **opts)
         raise Error, "Expected hardware type for #{name}" unless type.is_a?(Type)
-        type = type.resolve(self)
+        type = type.resolve(self) unless resolved
         if @without_io && %i[io flat_io input output].include?(op)
           raise Error, 'Cannot declare a port inside without_io'
         end
@@ -117,6 +146,14 @@ module CIRCT
         direction = { input: :source, output: :sink, wire: :duplex }.fetch(op)
         value = add(type, op: op, name: name.to_sym, type: type.wire_type, direction: direction, loc: loc)
         @ports[name.to_sym] = value if %i[input output].include?(op)
+        if type.aggregate?
+          type.each_leaf do |path, _, _|
+            key = [name, *path].join('_').to_sym
+            raise Error, "Duplicate flattened port #{key} at #{loc.join(':')}" if @names.key?(key) || @pin_aliases.key?(key)
+            @pin_aliases[key] = [name.to_sym, *path]
+          end
+        end
+        connect(value, default) if op == :wire && !default.nil?
         value
       end
 
@@ -187,7 +224,7 @@ module CIRCT
       def with_reset(rst, &block) = with_clock_and_reset(@current_clock, rst, &block)
 
       def instance(name, generator, **params)
-        raise Error, 'Expected a typed component class' unless generator.is_a?(Class) && generator <= TypedRawComponent
+        raise Error, 'Expected a typed component class' unless generator.is_a?(Class) && generator <= Component
         child = child_definition(generator, params)
         # A child's inputs are sinks when viewed through its instance.
         fields = child.ports.transform_values { |v| v.direction == :source ? v.type.flipped : v.type }
@@ -286,6 +323,10 @@ module CIRCT
       def native_graph(monitors: nil)
         modules, layers = [], {}
         insert = lambda do |mod|
+          if mod.klass.simulation_only?
+            callback = mod.klass.simulation_callback
+            raise Unsupported, "#{mod.name} has a simulation-only #{callback.name} callback at #{callback.source_location.join(':')}"
+          end
           items = mod.items.dup
           descendants = {}
           mod.children.each do |id, child|

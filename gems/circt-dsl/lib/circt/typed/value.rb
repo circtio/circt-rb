@@ -85,7 +85,9 @@ module CIRCT
 
       def coerce(other) = [owner.coerce_value(other, type), self]
 
-      { :+ => :add_wrap, :- => :sub_wrap, add_full: :add, sub_full: :sub, :* => :mul, :/ => :div, :% => :rem,
+      def +(rhs) = owner.dispatch_add(self, operand(rhs))
+
+      { add_wrap: :add_wrap, :- => :sub_wrap, add_full: :add, sub_full: :sub, :* => :mul, :/ => :div, :% => :rem,
         :& => :and, :| => :or, :^ => :xor, :< => :lt, le: :leq, :> => :gt, :>= => :geq, :== => :eq, :!= => :neq }.each do |method, op|
         define_method(method) do |rhs|
           if type.aggregate? && %i[eq neq].include?(op)

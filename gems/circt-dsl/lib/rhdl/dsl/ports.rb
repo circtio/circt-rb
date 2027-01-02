@@ -1,121 +1,111 @@
 # frozen_string_literal: true
 
-# Port and Signal DSL for HDL Components
-#
-# This module provides class-level DSL methods for defining component interfaces:
-# - input/output: Define I/O ports
-# - wire: Define internal signals
-# - parameter: Define parameterized values
-#
-# @example Simple component
-#   class MyAnd < Component
-#     include RHDL::DSL::Ports
-#
-#     input :a
-#     input :b
-#     output :y
-#   end
-#
-# @example Parameterized component
-#   class Register < Component
-#     include RHDL::DSL::Ports
-#
-#     parameter :width, default: 8
-#     input :d, width: :width
-#     output :q, width: :width
-#   end
+module CIRCT
+  module Typed
+    # Class declarations capture the spelling and source location. Dimensions,
+    # defaults and parameters belong to a particular specialization.
+    class Bindings
+      include Types
+      attr_reader :params
 
-require 'rhdl/support/concern'
+      def initialize(parameters, given)
+        given = given.transform_keys(&:to_sym)
+        unknown = given.keys - parameters.keys
+        raise Error, "Unknown parameters #{unknown.join(', ')}" unless unknown.empty?
+
+        @params = parameters.reject { |_, value| value.is_a?(Proc) }.merge(given)
+        @params.transform_values! { |v| copy(v) }
+        @params.each { |key, value| instance_variable_set(:"@#{key}", value) }
+        parameters.each do |key, default|
+          next if @params.key?(key)
+          @params[key] = copy(instance_exec(&default))
+          instance_variable_set(:"@#{key}", @params[key])
+        end
+        @params.freeze
+      end
+
+      def param(key) = @params.fetch(key.to_sym) { raise Error, "Unknown parameter #{key}" }
+
+      def method_missing(key, *args, &block)
+        return @params[key] if args.empty? && !block && @params.key?(key)
+        super
+      end
+
+      def respond_to_missing?(key, priv = false) = @params.key?(key) || super
+
+      def default(expr, width)
+        return expr unless expr.is_a?(Proc)
+        args = case expr.arity
+               when 0 then []
+               when 1 then [width]
+               else [width, @params]
+               end
+        instance_exec(*args, &expr)
+      end
+
+      private
+
+      def copy(value)
+        case value
+        when String then value.dup
+        when Array then value.map { |item| copy(item) }
+        when Hash then value.transform_values { |item| copy(item) }
+        else value
+        end
+      end
+    end
+
+    Declaration = Struct.new(:kind, :name, :type, :width, :options, :loc) do
+      def resolve(context)
+        ty = type.is_a?(Proc) ? context.instance_exec(&type) : type
+        bits = case width
+               when Symbol then context.param(width)
+               when Proc then context.instance_exec(&width)
+               else width
+               end
+        case ty
+        when nil, :uint then ty = context.uint(bits || 1)
+        when :sint then ty = context.sint(bits || 1)
+        when :bool then ty = context.bool
+        when :clock then ty = context.clock_type
+        when :reset then ty = context.reset_type
+        when :async_reset then ty = context.async_reset
+        end
+        raise Error, "Expected hardware type for #{name}" unless ty.is_a?(Type)
+
+        ty = ty.resolve(context)
+        ty = ty.with(width: bits) if bits && !ty.width && %i[uint sint].include?(ty.kind)
+        raise Error, "Conflicting width #{bits} for #{name} (#{ty.inspect})" if bits && bits != ty.width
+        ty
+      rescue Error => e
+        raise e.class, "#{e.message} at #{loc.join(':')}", e.backtrace
+      end
+    end
+  end
+end
 
 module RHDL
   module DSL
     module Ports
       extend RHDL::Support::Concern
 
-      # Simple structs for port/signal definitions
       PortDef = Struct.new(:name, :direction, :width, :default)
       SignalDef = Struct.new(:name, :width)
 
       class_methods do
-        def inherited(subclass)
-          super
-          subclass.instance_variable_set(:@_port_defs, _port_defs.dup)
-          subclass.instance_variable_set(:@_signal_defs, _signal_defs.dup)
-          subclass.instance_variable_set(:@_parameter_defs, _parameter_defs.dup)
+        def inherited_list(key, empty)
+          superclass.respond_to?(key) ? superclass.public_send(key).dup : empty
         end
 
-        def _port_defs
-          @_port_defs ||= []
+        def parameters = (@parameters ||= inherited_list(:parameters, {}))
+        def declarations = (@declarations ||= inherited_list(:declarations, []))
+        alias _parameter_defs parameters
+
+        def parameter(key, default:)
+          parameters[key.to_sym] = default
         end
 
-        # Class declarations retain the default interface for introspection.
-        # Bind parameterized vectors for each instance without changing it.
-        def resolved_port_defs(parameters)
-          return _port_defs unless _port_defs.any? { |port| port[:aggregate] }
-
-          ports = _port_defs.flat_map do |port|
-            next port unless port[:count].is_a?(Symbol)
-            next [] unless port[:member].zero?
-
-            count = resolve_class_width(port[:count], parameters)
-            unless count.is_a?(Integer) && count.positive?
-              raise ArgumentError, "Invalid vector length for #{port[:aggregate]}"
-            end
-
-            Array.new(count) { |i| port.merge(name: :"#{port[:aggregate]}_#{i}", member: i) }
-          end
-
-          # Repeated scalar declarations are legal. A flattened member must
-          # own its pin uniquely, even if a larger vector only now reaches it.
-          seen = {}
-          ports.each do |port|
-            name = port[:name].to_s
-            if seen.key?(name) && (seen[name] || port[:aggregate])
-              raise ArgumentError, "Conflicting aggregate port #{name} in #{self}"
-            end
-
-            seen[name] = port[:aggregate]
-          end
-          ports
-        end
-
-        # An imported scalar pin may be declared more than once. Keep its
-        # first binding in both simulation and compiled interfaces.
-        def component_port_defs(parameters)
-          seen = {}
-          resolved_port_defs(parameters).select do |pin|
-            key = [pin[:name].to_s, pin[:direction].to_s]
-            next false if seen[key]
-
-            seen[key] = true
-          end
-        end
-
-        def _signal_defs
-          @_signal_defs ||= []
-        end
-
-        def _parameter_defs
-          @_parameter_defs ||= {}
-        end
-
-        # Define a component parameter with default value
-        # Parameters can be referenced by symbol in width declarations
-        # Supports computed defaults via Proc/lambda
-        #
-        # @param name [Symbol] Parameter name (becomes @name instance variable)
-        # @param default [Integer, Proc] Default value or lambda for computed value
-        #
-        # @example Simple parameter
-        #   parameter :width, default: 8
-        #
-        # @example Computed parameter (evaluated after other params are set)
-        #   parameter :width, default: 8
-        #   parameter :product_width, default: -> { @width * 2 }
-        #
-        def parameter(name, default:)
-          _parameter_defs[name] = default
-        end
+        def bind(parameters) = CIRCT::Typed::Bindings.new(self.parameters, parameters)
 
         def resolve_child_parameters(instance, parent)
           instance.fetch(:parameters, {}).transform_values do |value|
@@ -123,128 +113,68 @@ module RHDL
           end
         end
 
-        def resolve_codegen_parameters(parameters)
-          resolved = _parameter_defs.reject { |_, default| default.is_a?(Proc) }.merge(parameters)
-          context = nil
-          _parameter_defs.each do |name, default|
-            next if resolved.key?(name)
-
-            context ||= Object.new
-            resolved.each { |key, value| context.instance_variable_set(:"@#{key}", value) }
-            resolved[name] = context.instance_exec(&default)
-          end
-          resolved.transform_values { |value| copy_parameter_value(value) }
-        end
-
-        def copy_parameter_value(value)
-          case value
-          when String then value.dup
-          when Array then value.map { |item| copy_parameter_value(item) }
-          when Hash then value.transform_values { |item| copy_parameter_value(item) }
-          else value
+        %i[input output io wire reg].each do |kind|
+          define_method(kind) do |name = nil, positional = nil, **options|
+            # Disambiguate before consuming any options. A physical signal
+            # can itself be named type or width.
+            return port(name || options) if kind == :wire && (name.is_a?(Hash) || name.nil?)
+            raise CIRCT::Typed::Error, "Expected a #{kind} name" unless name.respond_to?(:to_sym)
+            declare(kind, name.to_sym, positional, **options)
           end
         end
 
-        # Resolve a width value at class level using default parameter values
-        # For computed (Proc) defaults, evaluates them using other defaults
-        def resolve_class_width(width, parameters = {})
-          return parameters.fetch(width) if width.is_a?(Symbol) && parameters.key?(width)
+        def flat_io(type, prefix: '')
+          declare(:flat_io, nil, type, prefix: prefix)
+        end
 
-          case width
-          when Integer
-            width
-          when Symbol
-            val = _parameter_defs[width]
-            case val
-            when Proc
-              resolve_codegen_parameters(parameters).fetch(width)
-            when Integer
-              val
-            else
-              1
+        def declare(kind, name, positional = nil, type: nil, width: nil, **options)
+          loc = caller_locations(1, 8).find { |frame| !frame.path.start_with?(__dir__) }
+          if positional && type
+            raise CIRCT::Typed::Error, "Duplicate hardware type for #{name} at #{loc.path}:#{loc.lineno}"
+          end
+          declarations << CIRCT::Typed::Declaration.new(
+            kind, name, type || positional, width, options.freeze, [loc.path, loc.lineno]
+          ).freeze
+        end
+
+        # The source inspector can list pins without running behavior blocks.
+        # This is a projection of the declarations, never a second registry.
+        def component_port_defs(params = {})
+          context = bind(params)
+          pins = {}
+          declarations.each do |decl|
+            next unless %i[input output io flat_io].include?(decl.kind)
+            type = decl.resolve(context)
+            type = type.passive if %i[input output].include?(decl.kind)
+            type.each_leaf do |path, field, flipped|
+              name = if decl.kind == :flat_io
+                       :"#{decl.options[:prefix]}#{path.join('_')}"
+                     else
+                       [decl.name, *path].join('_').to_sym
+                     end
+              input = (decl.kind == :input) ^ flipped
+              pins[name] ||= { name: name, direction: input ? :in : :out, width: field.width, default: decl.options[:default] }
             end
-          else
-            1
+          end
+          pins.values
+        end
+
+        alias _port_defs component_port_defs
+
+        def _signal_defs(params = {})
+          context = bind(params)
+          declarations.filter_map do |decl|
+            next unless %i[wire reg].include?(decl.kind)
+            {name: decl.name, width: decl.resolve(context).width}
           end
         end
 
-        # DSL-compatible _ports accessor for behavior module
-        def _ports(parameters = {})
-          resolved_port_defs(parameters).map do |pd|
-            PortDef.new(pd[:name], pd[:direction], resolve_class_width(pd[:width], parameters), pd[:default])
-          end
+        def _ports(params = {})
+          component_port_defs(params).map { |p| PortDef.new(p[:name], p[:direction], p[:width], p[:default]) }
         end
 
-        # DSL-compatible _signals accessor for behavior module
-        def _signals(parameters = {})
-          _signal_defs.map do |sd|
-            SignalDef.new(sd[:name], resolve_class_width(sd[:width], parameters))
-          end
-        end
-
-        # Evaluate computed pin defaults with the same local binding for
-        # standalone Ruby components and elaboration for the native builder.
-        def evaluate_port_default(default_value, resolved_params:, resolved_width:)
-          return default_value.to_i unless default_value.is_a?(Proc)
-
-          eval_context = Object.new
-          resolved_params.each do |key, value|
-            eval_context.instance_variable_set(:"@#{key}", value)
-          end
-
-          result =
-            case default_value.arity
-            when 0
-              eval_context.instance_exec(&default_value)
-            when 1
-              eval_context.instance_exec(resolved_width, &default_value)
-            else
-              eval_context.instance_exec(resolved_width, resolved_params, &default_value)
-            end
-
-          result.to_i
-        end
-
-        # Class-level input port definition
-        # @param name [Symbol] Port name
-        # @param width [Integer, Symbol] Bit width (default: 1)
-        # @param default [Integer, Proc, nil] Default value for unconnected child inputs
-        def input(name, width: 1, default: nil)
-          _port_defs << { name: name, direction: :in, width: width, default: default }
-        end
-
-        # Class-level output port definition
-        # @param name [Symbol] Port name
-        # @param width [Integer, Symbol] Bit width (default: 1)
-        def output(name, width: 1)
-          _port_defs << { name: name, direction: :out, width: width }
-        end
-
-        # Define an internal wire (signal)
-        # Also handles backwards-compatible connection syntax when called with a Hash
-        #
-        # @param name [Symbol] Wire name (for signal definition)
-        # @param width [Integer, Symbol] Bit width (default: 1, only for signal definition)
-        # @param mappings [Hash] Connection mappings (backwards compatible)
-        #
-        # @example Define internal wire
-        #   wire :alu_out, width: 8
-        #
-        # @example Connection (backwards compatible, prefer 'port' instead)
-        #   wire :a => [:alu, :a]
-        #
-        def wire(name = nil, width: 1, **mappings)
-          if name.nil? && !mappings.empty?
-            # Backwards compatibility: wire :a => [:alu, :a]
-            # Ruby parses :a => [...] as keyword argument, so it ends up in mappings
-            port(mappings) if respond_to?(:port)
-          elsif name.is_a?(Hash)
-            # Explicit hash argument: wire({:a => [:alu, :a]})
-            port(name) if respond_to?(:port)
-          else
-            # New syntax: wire :signal_name, width: 8
-            _signal_defs << { name: name, width: width }
-          end
+        def _signals(params = {})
+          _signal_defs(params).map { |s| SignalDef.new(s[:name], s[:width]) }
         end
       end
     end
