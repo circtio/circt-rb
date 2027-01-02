@@ -95,7 +95,11 @@ module ImageTests
       dut.poke(:clock, 1).commit.evaluate.expect(:prior, 0xcdef)
     end
     sv = ImageBoard.to_verilog(parameters: params)
-    raise 'Lost the register preset in SystemVerilog' unless sv.match?(/=\s*8'hcd\b/i)
+    # Each byte lane packs four addresses, with address zero at the low end.
+    # Check both copies of the complete image without depending on signal names.
+    lanes = sv.scan(/=\s*32'h([0-9a-f_]+)\s*;/i).flatten.map(&:hex)
+    expected = [0xee45ef01, 0xff23cd00] * 2
+    raise "Wrong SystemVerilog RAM presets: #{lanes.inspect}" unless lanes.sort == expected.sort
   end
 end
 
