@@ -125,7 +125,10 @@ module CIRCT
 
       def typed_mux(cond, yes, no)
         cond = coerce_value(cond, bool)
-        raise Error, 'Expected a one-bit mux selector' unless cond.type.integer? && cond.width == 1
+        raise Error, 'Expected an integer mux selector' unless cond.type.integer?
+        # Classic selectors are true for every nonzero bit pattern. FIRRTL
+        # requires a single UInt bit, including for a signed selector.
+        cond = cond.reduce_or unless cond.type.width == 1 && !cond.signed?
         yes = coerce_value(yes, no.is_a?(Value) ? no.type : nil)
         no = coerce_value(no, yes.type)
         type = common_type(yes.type, no.type)
