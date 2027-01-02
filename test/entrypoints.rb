@@ -124,6 +124,13 @@ entries.each do |entry, constant|
       abort 'Full SDK did not select the graph interpreter' unless dut.backend == :graph
       dut.poke(:d, 1).expect(:q, 0)
       dut.close
+      ENV['CIRCT_GRAPH_LIBRARY'] = File.expand_path('missing-graph-library')
+      begin
+        gate.new
+        abort 'Full SDK silently substituted a hardware interpreter'
+      rescue CIRCT::GraphInterpreter::Error => e
+        raise unless e.message.include?('missing-graph-library')
+      end
       abort 'Lost explicit Ruby simulation' unless gate.new(backend: :ruby).backend == :ruby
     end
   RUBY

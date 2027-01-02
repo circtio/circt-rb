@@ -34,6 +34,19 @@ raise 'Typed import failed' unless report.success? && report.modules.map(&:name)
 
 require 'circt/raise'
 
+def check_raised_xor(component, a, b)
+  definition = component.elaborate
+  %i[ruby graph].each do |engine|
+    definition.simulate(backend: engine) do |dut|
+      raise "Expected #{engine}, got #{dut.backend}" unless dut.backend == engine
+      dut.set_input(:a, a)
+      dut.set_input(:b, b)
+      dut.propagate
+      raise "Wrong #{engine} result for #{definition.name}" unless dut.get_output(:y) == (a ^ b)
+    end
+  end
+end
+
 # Check that source readers survive a real gem install. The Verilog path
 # additionally uses the optional, pinned Python environment in CI.
 sources = { 'External' => CIRCT::Import.from_firrtl(firrtl) }
@@ -45,11 +58,7 @@ sources.each do |name, source|
   raise fresh.diagnostics.map(&:message).join("\n") unless fresh.success?
 
   cell = fresh.components.fetch(name)
-  example = cell.new
-  example.set_input(:a, 0xc3)
-  example.set_input(:b, 0x3c)
-  example.propagate
-  raise "Wrong editable #{name} result" unless example.get_output(:y) == 0xff
+  check_raised_xor(cell, 0xc3, 0x3c)
 
   design = cell.to_circt_design(top_name: name, fresh: true)
   raise "Unexpected replay of #{name}" unless design.source_map.values.uniq == [:generated]
@@ -59,11 +68,7 @@ raised = CIRCT::Raise.to_components(compiled.mlir, top: 'tiny', strict: true)
 raise 'Could not raise verified MLIR' unless raised.success?
 
 component = raised.components.fetch('tiny')
-dut = component.new('example')
-dut.set_input(:a, 0x5a)
-dut.set_input(:b, 0xff)
-dut.propagate
-raise 'Incorrect Ruby result' unless dut.get_output(:y) == 0xa5
+check_raised_xor(component, 0x5a, 0xff)
 
 # Re-enter through Ruby elaboration, never reuse the original import's MLIR.
 regenerated = CIRCT.compile(component, frontend: :ruby, top: 'regenerated', fresh: true)

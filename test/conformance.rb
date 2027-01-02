@@ -24,5 +24,5 @@ CounterVectors.each do |bits, component, program, reference|
       ENV['PATH'] = path
     end
   end
-  puts "Verified #{bits}-bit counter on Ruby and the reloaded Rust model"
+  puts "Verified #{bits}-bit counter on Ruby, the Rust graph interpreter and the reloaded Rust model"
 end

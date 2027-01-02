@@ -59,6 +59,7 @@ end
 
 def observe_power_on(engine, seed)
   CIRCT::Test.simulate_raw(Startup, backend: engine, seed: seed, randomize: :all) do |dut|
+    raise "Expected #{engine} initialization, got #{dut.backend}" unless dut.backend == engine
     dut.poke(:write_enable, 0).poke(:addr, 0).evaluate
     raise if dut.unknown_startup.empty?
     dut.expect(:forced, 13)

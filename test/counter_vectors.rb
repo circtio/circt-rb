@@ -4,8 +4,8 @@ require 'circt/dsl'
 require 'circt/test'
 require 'json'
 
-# The model replay test and the workspace matrix drive the same Ruby
-# reference and sample the same low and high clock phases.
+# Model replay and the workspace matrix share the same pure Ruby oracle.
+# Sample both clock phases on independent frames of a single elaboration.
 module CounterVectors
   module_function
 
@@ -42,7 +42,14 @@ module CounterVectors
       bits = test.fetch('bits')
       component = counter(bits)
       program = vectors(test.fetch('counts'))
-      reference = CIRCT::Test.check(component.new('counter'), program)
+      definition = component.elaborate
+      reference, graph = %i[ruby graph].map do |engine|
+        definition.simulate(backend: engine) do |dut|
+          raise "Expected #{engine} counter, got #{dut.backend}" unless dut.backend == engine
+          CIRCT::Test.check(dut, program)
+        end
+      end
+      raise "#{bits}-bit graph counter disagrees with Ruby" unless graph == reference
       yield bits, component, program, reference
     end
   end

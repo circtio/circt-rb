@@ -132,6 +132,7 @@ module GraphVectors
       @name = name
       @definition = klass.elaborate(top_name: klass.name.split('::').last, **params)
       @dut = klass.from_definition(@definition, backend: :ruby)
+      raise "Expected Ruby oracle for #{name}, got #{@dut.backend}" unless @dut.backend == :ruby
       @inputs, @outputs, @vectors = {}, {}, []
       @definition.ports.each do |key, port|
         port.type.each_leaf do |path, _, _|
