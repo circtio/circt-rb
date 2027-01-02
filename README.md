@@ -3,8 +3,8 @@
 The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
 backend plugins and a reference simulator.
 
-The source checkout uses `0.2.0.pre.1`. Both Ruby syntaxes compile through
-the same native typed builder. [Run the Ruby interpreter](#start-with-the-ruby-interpreter)
+The source checkout uses `0.2.0.pre.1`. Ruby elaborates components into
+one typed graph for interpretation and compilation. [Run the Ruby interpreter](#start-with-the-ruby-interpreter)
 directly from this repository or [set up the SDK](#set-up-the-sdk) to compile designs.
 
 ## Install from RubyGems
@@ -168,34 +168,36 @@ empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
 
 ## Write a typed generator
 
-Run `bundle exec irb` from this checkout to use the typed API. This
+Run `bundle exec irb` from this checkout to try optional types. This
 example works without Rust, CIRCT or Scala.
 
 ```ruby
 require 'circt/sim/ruby'
 
-class Adder < CIRCT::TypedRawComponent
+class Adder < CIRCT::Component
   parameter :bits, default: 8
-  input :a, uint(:bits)
-  input :b, uint(:bits)
-  output :sum, uint
-  output :with_carry, uint
+  input :a, width: :bits
+  input :b, type: uint(:bits)
+  output :sum, type: uint
+  output :with_carry, type: uint
   behavior do
-    sum <= a + b
-    with_carry <= a.add_full(b)
+    sum <= a.add_wrap(b)
+    with_carry <= a + b
   end
 end
 
-dut = Adder.new(bits: 4)
+definition = Adder.elaborate(bits: 4)
+dut = Adder.from_definition(definition)
 dut.poke(:a, 15).poke(:b, 1)
-dut.expect(:sum, 0).expect(:with_carry, 16)
+dut.evaluate.expect(:sum, 0).expect(:with_carry, 16)
 ```
 
-`TypedRawComponent` declares only the requested ports. `TypedComponent`
-also adds `clock` and `reset`. The typed API follows Chisel's wrapping
-addition rule. Choose `add_full` when migrating a growing addition from
-`CIRCT::Component`. The compiler infers four and five bits respectively for
-the two outputs above. Existing generators retain their original behavior.
+The two inputs have the same type. `+` keeps the carry by default, so
+`with_carry` is five bits. `add_wrap` makes `sum` four bits.
+To change the rule for a component family, define
+`def self.add(lhs, rhs) = lhs.add_wrap(rhs)` on its base class.
+`add_full` and `add_wrap` bypass that hook. Use `clocked!` inside a
+component to add implicit `clock` and `reset` ports.
 
 With the compiler installed, run the same inputs through a compiled engine.
 
@@ -206,7 +208,7 @@ CIRCT::Test.simulate_raw(Adder, parameters: {bits: 4}, backend: :verilator) do |
   sim.poke(:a, 15).poke(:b, 1)
   sim.expect(:sum, 0).expect(:with_carry, 16)
 end
-puts Adder.to_firrtl(parameters: {bits: 4})
+puts definition.compile.firrtl
 ```
 
 Use `circt/components` for queues, arbiters and memories. Use
@@ -275,9 +277,9 @@ Use `circt-dsl` alone to declare and elaborate generators. Install
 `circt-core` to compile designs. After `require 'circt/dsl'`, the first
 call to `CIRCT.compile` loads the compiler automatically. You can also
 load it explicitly with `require 'circt/core'`.
-Both `CIRCT::Component` and `CIRCT::TypedComponent` support compilation
-without installing the Ruby simulator. For reference simulation, use
-`circt-sim-ruby`. The `:ruby` backend interprets Ruby components directly.
+Compile a `CIRCT::Component` class or its elaborated definition without
+installing a simulator. For reference simulation, use
+`circt-sim-ruby`. The `:ruby` backend interprets the elaborated graph.
 The `:interpreter` backend runs compiled designs in Rust.
 
 Example machines live in

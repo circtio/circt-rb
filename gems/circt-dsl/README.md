@@ -5,20 +5,26 @@ Declare hardware and elaborate Ruby generators with the pure Ruby frontend.
 ```ruby
 require 'circt/dsl'
 
-class Add < CIRCT::TypedRawComponent
-  input :a, uint(8)
-  input :b, uint(8)
-  output :sum, uint
-  behavior { sum <= a.add_full(b) }
+class Add < CIRCT::Component
+  input :a, width: 8
+  input :b, type: uint(8)
+  output :sum, type: uint(9)
+  behavior { sum <= a + b }
 end
 
 definition = Add.elaborate
 ```
 
-Use `CIRCT::TypedComponent` for clocked generators or `CIRCT::TypedRawComponent`
-for explicit ports. Typed `+` wraps and `add_full` keeps a carry bit.
-Existing `CIRCT::Component` arithmetic is unchanged. Both syntaxes use the
-same native typed builder when compiling.
+The hardware block runs once per specialization. Use `definition.compile`
+and `Add.from_definition(definition)` to compile and simulate that same graph.
+Each instance has its own state. An unannotated one-bit port, a width-only
+declaration and a typed bundle can all appear in one component. Declare
+`clocked!` to add an implicit clock and reset, or declare your own pins.
+
+Hardware `+` keeps the carry by default. Call `add_wrap` for a modular
+sum. A base class can define `def self.add(lhs, rhs) = lhs.add_wrap(rhs)`
+to set the rule for its descendants. Call `add_full` to keep the carry
+regardless of that rule.
 
 - Add `circt-core` for compilation. `CIRCT.compile(Add, frontend: :ruby)`
   loads the installed compiler on first use and returns a verified design.
