@@ -23,6 +23,7 @@ module CIRCT
         @items, @types, @values, @body, @branches = [], [], [], [], []
         @names, @ports, @children, @drivers = {}, {}, {}, {}
         @checks = []
+        @callbacks = {}
         @bounded_vectors = {}
         setup_services(choices, layers)
         @current = @body
@@ -65,6 +66,9 @@ module CIRCT
         @ordered = @positions = @unwritten_reads = nil
         finish_state if @edge_writes
         finish_latches
+        if (fsm = klass._state_machine)
+          at_source(fsm.origin) { declare_machine(fsm) }
+        end
         connect_storage
         # Existing class-level unsigned pins and wires are tied low when
         # omitted entirely. A partial assignment must still cover all paths.

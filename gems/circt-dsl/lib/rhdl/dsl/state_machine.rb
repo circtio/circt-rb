@@ -59,7 +59,9 @@ module RHDL
         end
 
         def transition(to:, when_cond: nil, after: nil)
+          site = caller_locations(1, 1).first
           @transitions << TransitionDef.new(
+            loc: [site.path, site.lineno],
             target: to,
             condition: when_cond,
             delay: after
@@ -69,9 +71,10 @@ module RHDL
 
       # Transition definition
       class TransitionDef
-        attr_reader :target, :condition, :delay
+        attr_reader :target, :condition, :delay, :loc
 
-        def initialize(target:, condition: nil, delay: nil)
+        def initialize(target:, condition: nil, delay: nil, loc: nil)
+          @loc = loc
           @target = target
           @condition = condition
           @delay = delay
@@ -113,18 +116,6 @@ module RHDL
           max_value = @states.values.map(&:value).max || 0
           [max_value.bit_length, 1].max
         end
-
-        # Preserve the public inspection helper while sharing the compiler's
-        # transition logic. The interpreter uses the declarations directly.
-        def to_ir
-          synthesis({}).description
-        end
-
-        def synthesis(widths)
-          RHDL::DSL.require_compiler!
-          require_relative 'codegen/state_machine'
-          Synthesis.new(self, widths)
-        end
       end
 
       class_methods do
@@ -141,11 +132,11 @@ module RHDL
         end
 
         def _state_machine
-          @_state_machine
+          @_state_machine || (superclass._state_machine if superclass.respond_to?(:_state_machine))
         end
 
         def state_machine_defined?
-          !@_state_machine.nil?
+          !_state_machine.nil?
         end
       end
     end
