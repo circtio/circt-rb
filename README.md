@@ -3,38 +3,44 @@
 The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
 backend plugins and a reference simulator.
 
-The source checkout uses `0.2.0.pre.1`. Ruby elaborates components into
+Ruby elaborates components into
 one typed graph for interpretation and compilation. [Run the Ruby interpreter](#start-with-the-ruby-interpreter)
 directly from this repository or [set up the SDK](#set-up-the-sdk) to compile designs.
 
 ## Install from RubyGems
 
-Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.1.0.pre.1)
-installs all 17 SDK gems at `0.1.0.pre.1`. Building `fiddle` requires a C
+Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.2.0.pre.1)
+installs all 19 SDK gems at `0.2.0.pre.1`. Building `fiddle` requires a C
 compiler, Make and the development headers for Ruby and libffi. For the
 system Ruby on Debian or Ubuntu, install `build-essential`, `ruby-dev`
 and `libffi-dev`.
 
 ```sh
-gem install circt -v 0.1.0.pre.1
+gem install circt -v 0.2.0.pre.1
 ruby -rcirct -e 'puts CIRCT::VERSION'
 circt --help
 ```
 
-The version check should print `0.1.0.pre.1`. If you installed the earlier
+The version check should print `0.2.0.pre.1`. If you installed the earlier
 `0.0.1.pre.1` verifier, the same install command adds the full SDK.
-For a Bundler project, put `gem 'circt', '0.1.0.pre.1'` in your Gemfile
+For a Bundler project, put `gem 'circt', '0.2.0.pre.1'` in your Gemfile
 and run `bundle install`. The unrelated `rhdl` gem is unnecessary.
 
-The published `0.1.0.pre.1` includes its interpreter in `circt-dsl`.
-The [board libraries](https://github.com/circtio/circt-rb-examples) are
-available separately through `gem install circt-examples --pre`. The rest
-of this guide covers the source checkout, where the interpreter has its own gem.
+Add the [board libraries](https://github.com/circtio/circt-rb-examples)
+with `gem install circt-examples -v 0.2.0.pre.1`. See the
+[toolchain requirements](#set-up-the-sdk) before compiling hardware.
 
 ## Start with the Ruby interpreter
 
-From `circt-rb`, open IRB with only the three pure Ruby libraries.
-This works without sibling repositories, Bundler, Rust or CIRCT tools.
+For IRB, install just the simulator and its two pure Ruby dependencies.
+These packages work without a compiler, Bundler, Rust or CIRCT tools.
+
+```sh
+gem install circt-sim-ruby -v 0.2.0.pre.1
+irb -rcirct/sim/ruby
+```
+
+To use the source checkout instead, start IRB from `circt-rb`.
 
 ```sh
 irb -Igems/circt-support/lib -Igems/circt-dsl/lib -Igems/circt-sim-ruby/lib -rcirct/sim/ruby
