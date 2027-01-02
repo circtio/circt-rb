@@ -22,7 +22,10 @@ module RHDL
 
     def self.require_ruby!
       return if @ruby_loaded
-      require 'circt/sim/ruby'
+      # Direct board and DSL users reach this loader on first simulation.
+      # Respect an explicit require of circt/sim/ruby and tool-free shells.
+      implicit = require 'circt/sim/ruby'
+      CIRCT::Sim.prefer_graph! if implicit && defined?(Gem) && !RHDL.minimal_runtime?
       @ruby_loaded = true
     rescue LoadError => error
       raise unless error.path == 'circt/sim/ruby'

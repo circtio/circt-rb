@@ -155,13 +155,15 @@ end
   system(env, RbConfig.ruby, '-e', program, entry, exception: true)
 end
 
-# Run the same truth table in a normal installed session and a minimal
-# interpreter with only the three pure Ruby lib directories on the load path.
+# Check lazy selection after requiring just the DSL, explicit Ruby, and
+# the three pure Ruby lib directories alone on the load path.
 paths = %w[circt-support circt-dsl circt-sim-ruby].map do |name|
   File.join(Gem::Specification.find_by_name(name, '= 0.2.0.pre.1').full_gem_path, 'lib')
 end
 reference = <<~'RUBY'
   require 'circt/dsl'
+  abort 'declaration loaded a backend' if defined?(CIRCT::GraphInterpreter) || defined?(CIRCT::Typed::Frame)
+  require 'circt/sim/ruby' if ARGV.first == 'reference'
   class AndGate < CIRCT::Component
     include CIRCT::DSL::Behavior
     input :a
@@ -176,12 +178,18 @@ reference = <<~'RUBY'
     gate.propagate
     abort 'wrong reference result' unless gate.get_output(:y) == (a & b)
   end
-  abort 'reference loaded Fiddle or a backend' if defined?(Fiddle) || defined?(CIRCT::Session)
+  expected = ARGV.first == 'graph' ? :graph : :ruby
+  abort "expected #{expected}, got #{gate.backend}" unless gate.backend == expected
+  abort 'implicit simulation loaded the compiler' if defined?(CIRCT::Session)
+  abort 'reference loaded Fiddle' if expected == :ruby && defined?(Fiddle)
+  gate.close
   if RHDL.minimal_runtime?
     abort 'minimal reference loaded compiler or gems' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::NativeCore)
   end
 RUBY
-system(env, RbConfig.ruby, '-e', reference, exception: true)
+system(env, RbConfig.ruby, '-e', reference, 'graph', exception: true)
+system(env, RbConfig.ruby, '-e', reference, 'reference', exception: true)
+system(env, RbConfig.ruby, '--disable-gems', '-I', paths.join(File::PATH_SEPARATOR), '-e', reference, exception: true)
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
        paths.join(File::PATH_SEPARATOR), '-e', reference, exception: true)
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
