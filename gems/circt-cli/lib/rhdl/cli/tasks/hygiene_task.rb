@@ -62,7 +62,8 @@ module RHDL
         }.freeze
 
         LEGACY_NAMESPACE_PATTERNS = {
-          'removed IR export methods' => /\b(?:to_flat_ir|to_legacy_ir)\b/,
+          'removed IR export methods' => /\b(?:to_(?:flat_|legacy_)?ir(?:_hierarchy)?|to_(?:flat_)?circt_nodes|to_circt_module)\b/,
+          'removed synthesis context' => %r{\bRHDL::Synth\b|\brhdl/synth/|\bCIRCT::Typed::Component\b},
           'removed codegen IR paths' => %r{\brequire(?:_relative)?\s+['"][^'"]*(?:codegen/ir(?:/|['"])|/ir/ir['"])},
           'removed Verilog generator' => %r{\brequire(?:_relative)?\s+['"][^'"]*codegen/verilog/verilog['"]},
           'RHDL::Export' => /\bRHDL::Export\b/,
@@ -78,6 +79,7 @@ module RHDL
           README.md
           Rakefile
           exe/rhdl
+          script/**/*.rb
           lib/**/*.rb
           packages/circt-rb{,-examples}/gems/*/lib/**/*.rb
           packages/circt-rb/gems/*/exe/*
