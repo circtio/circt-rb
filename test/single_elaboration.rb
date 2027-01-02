@@ -101,6 +101,16 @@ module SingleElaboration
     board.elaborate(n: 6)
     raise 'Stale specialization' unless runs == [5, 3, 6, 3]
 
+    clocked = Class.new(CIRCT::Component) { clocked! }
+    parent = Class.new(CIRCT::Component) do
+      clocked!
+      instance :nested, clocked
+    end.elaborate
+    nested = parent.children.values.first
+    raise 'Inferred reset was overridden' unless nested[:reset].type.kind == :reset
+    raise 'Exposing a child with abstract reset' if nested.module_options[:public]
+    raise 'Missing concrete reset at root' unless parent[:reset].type.kind == :bool
+
     stub = Class.new(CIRCT::Component) do
       external 'clk_device'
       input :clk, type: :clock

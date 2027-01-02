@@ -34,7 +34,9 @@ module CIRCT
 
       def public_module?
         return @public_module if defined?(@public_module)
-        return false if external?
+        # A child with an inferred Reset needs parent context and cannot
+        # be exported as a separately public FIRRTL module.
+        return false if external? || (clocked? && !reset_kind)
         !superclass.respond_to?(:public_module?) || superclass.public_module?
       end
 
