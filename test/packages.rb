@@ -13,6 +13,8 @@ tests = root == sdk ? %w[entrypoints.rb cli_installed.rb single_elaboration.rb s
 if root == sdk
   require_relative 'typed_suite'
   TypedSuite.verify!
+  tests.concat(%w[graph_selection.rb graph_interpreter.rb])
+  tests.concat(%w[graph_boards.rb graph_shell.rb]) if ARGV.include?('--integration')
   tests.concat(TypedSuite::PORTABLE.map { |name| "typed/#{name}.rb" })
 end
 projects = [sdk, root].uniq
@@ -29,8 +31,15 @@ PackageConsumer.with_home(external.reject { |spec| spec.name == 'bundler' }) do 
 
   Dir.mktmpdir('circt-consumer') do |dir|
     tests.each do |test|
-      runtime = test.start_with?('typed/') ? env.merge('RHDL_MINIMAL_RUNTIME' => '1', 'BACKENDS' => nil, 'PATH' => '') : env
+      runtime = env.merge('CIRCT_GRAPH_LIBRARY' => nil)
+      runtime['PATH'] = '' if test.start_with?('typed/', 'graph_')
+      runtime.merge!('RHDL_MINIMAL_RUNTIME' => '1', 'BACKENDS' => nil) if test.start_with?('typed/')
       system(runtime, RbConfig.ruby, File.join(root, 'test', test), chdir: dir, exception: true)
+      if ARGV.include?('--integration') && test.start_with?('typed/')
+        graph = runtime.merge('RHDL_MINIMAL_RUNTIME' => nil, 'BACKENDS' => 'graph')
+        system(graph, RbConfig.ruby, '-rcirct/graph_interpreter', File.join(root, 'test', test),
+               chdir: dir, exception: true)
+      end
     end
   end
 end

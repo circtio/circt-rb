@@ -21,6 +21,7 @@ entries = {
   'circt/dsl' => 'CIRCT::Component',
   'circt/components' => 'CIRCT::HDL::HalfAdder',
   'circt/sim/ruby' => 'CIRCT::Sim::Simulator',
+  'circt/graph_interpreter' => 'CIRCT::GraphInterpreter',
   'circt/sim' => 'CIRCT::Session',
   'circt/sim/rust' => 'CIRCT::Sim::Native::IR::Simulator',
   'circt/sim/verilator' => 'CIRCT::Sim::Native::Verilog::Verilator::Runtime',
@@ -42,7 +43,7 @@ entries.each do |entry, constant|
   code = <<~'RUBY'
     require 'rubygems'
     entry, constant = ARGV
-    name = entry.tr('/', '-')
+    name = entry.tr('/_', '-')
     gem name, '= 0.2.0.pre.1'
     declared = Gem.loaded_specs.keys
     require entry
@@ -76,6 +77,25 @@ entries.each do |entry, constant|
         abort "#{entry} pulled in the interpreter" if defined?(CIRCT::Sim::Simulator) || defined?(CIRCT::Typed::Frame)
         abort "#{entry} installed the interpreter" if declared.include?('circt-sim-ruby')
       end
+    elsif entry == 'circt/graph_interpreter'
+      abort 'Graph interpreter installed a compiler' if declared.include?('circt-core')
+      abort 'Graph interpreter loaded a compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen)
+      library = CIRCT::GraphInterpreter::Library.load.file
+      abort 'Library is outside the installed gem home' unless library.start_with?(Gem.dir + File::SEPARATOR)
+    elsif entry == 'circt/test'
+      gate = Class.new(CIRCT::Component) do
+        input :d
+        output :q
+        behavior { q <= ~d }
+      end
+      CIRCT::Test.simulate_raw(gate, backend: :ruby) do |dut|
+        abort 'Explicit Ruby loaded the graph library' if defined?(CIRCT::GraphInterpreter)
+        dut.poke(:d, 1).expect(:q, 0)
+      end
+      CIRCT::Test.simulate_raw(gate) do |dut|
+        abort 'Test harness ignored installed Rust interpreter' unless dut.backend == :graph
+        dut.poke(:d, 0).expect(:q, 1)
+      end
     elsif entry == 'circt/sim'
       require 'fiddle'
       version = Gem.loaded_specs.fetch('fiddle').version.to_s
@@ -95,6 +115,16 @@ entries.each do |entry, constant|
       require 'rhdl/cli'
       abort 'Missing Ruby interpreter' unless defined?(CIRCT::Typed::Frame) && defined?(CIRCT::Sim::Simulator)
       abort 'Incompatible legacy require' unless CIRCT::HDL.equal?(RHDL::HDL)
+      gate = Class.new(CIRCT::Component) do
+        input :d
+        output :q
+        behavior { q <= ~d }
+      end
+      dut = gate.new
+      abort 'Full SDK did not select the graph interpreter' unless dut.backend == :graph
+      dut.poke(:d, 1).expect(:q, 0)
+      dut.close
+      abort 'Lost explicit Ruby simulation' unless gate.new(backend: :ruby).backend == :ruby
     end
   RUBY
   system(env, RbConfig.ruby, '-e', code, entry, constant, exception: true)

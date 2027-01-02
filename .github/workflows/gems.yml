@@ -45,6 +45,13 @@ jobs:
           ref: d212af1a47c6fc1859e0d772276ec67189686a87
           path: circt-runtime
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-rb-examples
+          ref: 7e2aa78adf48e13bc9372c3dd9fb9933ea1a70af
+          path: circt-rb-examples
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - name: Ensure libffi headers for Fiddle
         run: |
           if ! pkg-config --exists libffi; then
@@ -58,7 +65,9 @@ jobs:
           bundler-cache: true
       - name: Build, install and test SDK gems
         working-directory: circt-rb
-        run: ruby test/packages.rb
+        run: |
+          ruby tools/graph_manifest.rb
+          ruby test/packages.rb --integration
 
   compiler-package:
     name: Native compiler on ${{ matrix.os }}

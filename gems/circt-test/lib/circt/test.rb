@@ -8,11 +8,13 @@ require_relative 'test/file_check'
 
 module CIRCT
   module Test
+    Sim.prefer_graph! unless RHDL.minimal_runtime?
+
     Failure = Typed::Failure
     Timeout = Typed::Timeout
 
     # Raw simulation leaves initialization and clocking to the caller.
-    def self.simulate_raw(component, backend: :ruby, parameters: {}, seed: 1, timeout: nil,
+    def self.simulate_raw(component, backend: nil, parameters: {}, seed: 1, timeout: nil,
                           log: $stdout, logs: {}, waves: nil, choices: {}, layers: nil, randomize: nil, **options, &block)
       raise ArgumentError, 'Expected a simulation block' unless block
       raise ArgumentError, 'Expected a component class' unless component.is_a?(Class) && component <= CIRCT::Component

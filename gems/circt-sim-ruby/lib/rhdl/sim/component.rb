@@ -2,7 +2,7 @@
 
 module CIRCT
   # Wires expose the hardware to host code, debuggers and event-driven
-  # testbenches. The sole evaluator of declared hardware is Typed::Frame.
+  # testbenches. Each instance gets a view of its simulator's state.
   class Component
     attr_reader :name, :definition, :cycle, :inputs, :outputs, :internal_signals, :subcomponents
 
@@ -15,13 +15,22 @@ module CIRCT
 
     def initialize(name = nil, choices: {}, layers: nil, **parameters)
       definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
-      initialize_definition(name || definition.name, definition)
+      backend = @simulation_backend
+      # Some peripherals expose a software model through .new and a
+      # separate hardware implementation when elaborated into a design.
+      if method(:propagate).owner != Component
+        if backend == :graph
+          raise Typed::Unsupported, 'Ruby propagate callback requires :ruby. Use elaborate.simulate for its hardware.'
+        end
+        backend ||= :ruby
+        @published = {}
+      end
+      initialize_definition(name || definition.name, definition, backend: backend)
     end
 
-    def initialize_definition(name, definition, frame = nil)
-      definition.require_simulation!(:ruby) unless frame
+    def initialize_definition(name, definition, frame = nil, backend: nil)
       @name, @definition, @cycle = name, definition, 0
-      @frame = frame || Typed::Frame.new(definition)
+      @frame = frame || Sim.interactive_frame(definition, backend)
       @frame.component = self
       @inputs, @outputs, @internal_signals, @subcomponents = {}, {}, {}, {}
       @output_pins = {}
@@ -95,21 +104,25 @@ module CIRCT
       @inputs[ref] || @outputs[ref] || @internal_signals[ref]
     end
 
-    def backend = :ruby
+    def backend = @frame.backend
+    def close = @frame.close
     def set_input(pin, value) = @inputs.fetch(pin).set(value)
 
     # A direct read can see a preset or a new combinational result before
     # the first sample. Keep wire snapshots for the event-driven scheduler.
     def get_output(pin)
       entry = @output_pins[pin]
-      return @outputs.fetch(pin).get unless entry
+      return @outputs.fetch(pin).get if !entry || @published&.key?(pin)
 
       wire, id, path = entry
       (@frame.read(id, path) || 0) & ((1 << wire.width) - 1)
     end
 
     def in_val(pin) = @inputs.fetch(pin).get
-    def out_set(pin, value) = (@outputs[pin] || @internal_signals.fetch(pin)).set(value)
+    def out_set(pin, value)
+      @published[pin] = true if @published && @outputs.key?(pin)
+      (@outputs[pin] || @internal_signals.fetch(pin)).set(value)
+    end
     def read_reg(key) = @frame.register(key)
     def write_reg(key, value) = @frame.set_register(key, value)
     def storage_snapshot
@@ -142,7 +155,14 @@ module CIRCT
       @inputs.fetch(key).set(value)
     end
 
-    def read_leaf(port, path) = @frame.read(port.id, path)
+    def read_leaf(port, path)
+      if @published
+        key = definition.items.fetch(port.id).fetch(:name)
+        key = [key, *path].join('_').to_sym unless path.empty?
+        return @outputs.fetch(key).get if @published.key?(key)
+      end
+      @frame.read(port.id, path)
+    end
     def evaluate = sample(false)
     def commit = sample(true)
 
@@ -159,10 +179,7 @@ module CIRCT
 
     def sample(commit)
       check_deadline if commit
-      changes, events = [], []
-      @frame.sample(commit, changes, events)
-      changes.each(&:call)
-      @frame.clear
+      events = @frame.advance(commit)
       @cycle += 1 if commit
       settle_outputs
       @frame.observers.each(&:refresh)

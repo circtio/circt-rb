@@ -5,6 +5,7 @@ require 'circt/dsl'
 require 'circt/sim/ruby'
 
 unless RHDL.minimal_runtime?
+  require 'circt/graph_interpreter'
   require 'circt/core'
   require 'circt/import'
   require 'circt/raise'

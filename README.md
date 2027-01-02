@@ -1,16 +1,15 @@
 # CIRCT Ruby SDK
 
-The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
-backend plugins and a reference simulator.
-
-Ruby elaborates components into
-one typed graph for interpretation and compilation. [Run the Ruby interpreter](#start-with-the-ruby-interpreter)
-directly from this repository or [set up the SDK](#set-up-the-sdk) to compile designs.
+Ruby elaborates components into one typed graph for interpretation and
+compilation. [Run the Rust graph interpreter](#run-the-graph-interpreter-in-irb)
+in IRB, [use the standalone Ruby interpreter](#start-with-the-ruby-interpreter)
+without native dependencies, or [set up the SDK](#set-up-the-sdk) to compile designs.
 
 ## Install from RubyGems
 
-Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.2.0.pre.1)
-installs all 19 SDK gems at `0.2.0.pre.1`. Building `fiddle` requires a C
+Use Ruby 3.1 or newer. The [published prerelease](https://rubygems.org/gems/circt/versions/0.2.0.pre.1)
+predates this branch's graph interpreter. To try the new simulator,
+follow the source instructions below. Building `fiddle` requires a C
 compiler, Make and the development headers for Ruby and libffi. For the
 system Ruby on Debian or Ubuntu, install `build-essential`, `ruby-dev`
 and `libffi-dev`.
@@ -29,6 +28,49 @@ and run `bundle install`. The unrelated `rhdl` gem is unnecessary.
 Add the [board libraries](https://github.com/circtio/circt-rb-examples)
 with `gem install circt-examples -v 0.2.0.pre.1`. See the
 [toolchain requirements](#set-up-the-sdk) before compiling hardware.
+
+## Run the graph interpreter in IRB
+
+In this checkout the full `circt` gem uses Rust for interactive hardware
+simulation. The focused `circt-graph-interpreter` package provides the same
+simulator without the compiler. No FIRRTL generation, native code generation
+or external process is involved when stepping a design.
+
+With `circt-runtime` cloned beside this repository, use a current stable
+Rust toolchain to build the library once. Run these commands from `circt-rb`.
+
+```sh
+cargo build --release --locked --lib --manifest-path gems/circt-graph-interpreter/ext/graph/Cargo.toml --target-dir pkg/graph
+export CIRCT_GRAPH_LIBRARY="$PWD/pkg/graph/release/libcirct_graph_interpreter.so"
+irb -Igems/circt-support/lib -Igems/circt-dsl/lib -Igems/circt-sim-ruby/lib -Igems/circt-graph-interpreter/lib -rcirct/graph_interpreter
+```
+
+On macOS select `libcirct_graph_interpreter.dylib`. Installed source gems
+build this library during installation, or copy the prebuilt library selected
+by `CIRCT_GRAPH_LIBRARY`. They work without Cargo or a compiler at runtime.
+
+```ruby
+class Counter < CIRCT::Component
+  clocked!
+  output :count, uint(8)
+  behavior do
+    n = reg(:n, uint(8), init: 0)
+    n <= n.add_wrap(1)
+    count <= n
+  end
+end
+
+dut = Counter.new
+dut.reset.step(cycles: 5)
+p [dut.backend, dut.peek(:count)] # [:graph, 5]
+dut.close
+```
+
+Pass `backend: :ruby` to run the same generator on the reference interpreter.
+Software peripherals with a custom Ruby `propagate` and state machines with
+host predicates use Ruby automatically. Missing libraries, ABI mismatches
+and unsupported hardware raise errors. The [graph API](gems/circt-graph-interpreter)
+also runs parsed graphs, batches vectors and saves session state.
 
 ## Start with the Ruby interpreter
 
@@ -84,8 +126,8 @@ irb -rcirct/sim/ruby
 
 Existing programs can keep `require 'circt/dsl'`. Constructing a component
 with `.new` loads `circt-sim-ruby` on demand. The full `circt` gem includes
-both. `RHDL_MINIMAL_RUNTIME=1` still gives umbrella users the Ruby-only
-runtime. The standalone simulator needs no environment flag.
+both interpreters. `RHDL_MINIMAL_RUNTIME=1` still gives umbrella users the
+Ruby-only runtime. The standalone simulator needs no environment flag.
 
 ## Set up the SDK
 
@@ -98,7 +140,7 @@ start in `packages/circt-rb` and skip the clone commands.
 ```sh
 git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
-git -C circt-host checkout --detach aaea254f4fb6749b97d403c187884e26dc61b257
+git -C circt-host checkout --detach c4793902a63d5478c2d7b69f46540a48d01e4165
 git clone https://github.com/circtio/circt-runtime.git
 git -C circt-runtime checkout --detach 173071bb2db074ad3d11370dc509049cd7c57894
 cd circt-rb
@@ -107,12 +149,15 @@ bundle exec circt --help
 ruby test/packages.rb
 ```
 
-The pinned host supplies the Rust compiler and its C API. The source gem
+The pinned host supplies the hardware compiler and its C API. The source gem
 includes the locked Rust sources and builds them on the first compilation.
 The Gemfile resolves every SDK gem from `gems/`. The test builds the gems
 in strict mode, verifies their installed files and runs each entry point,
-the CLI and the reference interpreter in fresh Ruby processes. Run it with
-plain `ruby` after installing the bundle. It needs no CIRCT or Rust toolchain.
+the CLI and both interactive interpreters in fresh Ruby processes. Run it with
+plain `ruby` after installing the bundle. It needs Cargo or a prebuilt
+graph library, and works without the CIRCT toolchain. With a sibling
+`circt-rb-examples` checkout, add `--integration` to run IRB, RISC-V and
+Game Boy checks and replay the portable typed suite on Rust.
 
 ## Compile and simulate
 
@@ -285,7 +330,8 @@ call to `CIRCT.compile` loads the compiler automatically. You can also
 load it explicitly with `require 'circt/core'`.
 Compile a `CIRCT::Component` class or its elaborated definition without
 installing a simulator. For reference simulation, use
-`circt-sim-ruby`. The `:ruby` backend interprets the elaborated graph.
+`circt-sim-ruby`. The `:graph` and `:ruby` backends interpret the elaborated
+graph in Rust and Ruby, respectively.
 The `:interpreter` backend runs compiled designs in Rust.
 
 Example machines live in
@@ -301,6 +347,7 @@ Example machines live in
 | [circt-synth](gems/circt-synth) | `circt/synth` | Gate lowering |
 | [circt-dsl](gems/circt-dsl) | `circt/dsl` | Hardware declarations and elaboration |
 | [circt-sim-ruby](gems/circt-sim-ruby) | `circt/sim/ruby` | Standalone Ruby reference simulator |
+| [circt-graph-interpreter](gems/circt-graph-interpreter) | `circt/graph_interpreter` | Interactive Rust graph interpreter |
 | [circt-components](gems/circt-components) | `circt/components` | Component library |
 | [circt-sim](gems/circt-sim) | `circt/sim` | Models, sessions, registry and native build CLI |
 | [circt-sim-rust](gems/circt-sim-rust) | `circt/sim/rust` | Interpreter, JIT and compiler |
@@ -322,10 +369,14 @@ use `require 'circt/examples/cpu8'` for the optional educational CPU.
 
 Build from a gem's directory with Git symlinks enabled. To build
 `circt-core`, check out `circt-host` beside `circt-rb`. For
-`circt-sim-rust` and `circt-sim-gates`, also check out `circt-runtime`
+`circt-graph-interpreter`, `circt-sim-rust` and `circt-sim-gates`, also check out `circt-runtime`
 beside `circt-rb`. Missing native source trees cause the build to fail.
 The gemspecs materialize their source files in the package. Consumers of a
 built gem need no checkout links.
+
+After changing the graph crate's dependencies, regenerate its standalone
+manifest and lockfile with `ruby tools/graph_manifest.rb --write`. The
+package check compares them against Cargo's normalized source package.
 
 ```sh
 cd gems/circt-core

@@ -1,0 +1,161 @@
+# frozen_string_literal: true
+
+# Run from an installed gem home with PATH empty. The Ruby oracle and the
+# graph interpreter share generators. They must never share simulation state.
+require 'circt/graph_interpreter'
+require_relative 'graph_vectors'
+
+module GraphInterpreterTest
+  Graph = CIRCT::GraphInterpreter
+
+  class Classic < CIRCT::Component
+    input :clk
+    input :rst
+    input :data, width: 8
+    input :addr, width: 2
+    input :we
+    output :q, width: 8
+    output :word, width: 8
+    sequential clock: :clk, reset: :rst, reset_values: {q: 19} do
+      q <= data
+    end
+    memory :bank, depth: 4, width: 8
+    sync_write :bank, clock: :clk, addr: :addr, data: :data, enable: :we
+    async_read :word, from: :bank, addr: :addr
+    attr_reader :bank
+  end
+
+  module_function
+
+  def reject(error)
+    yield
+    raise "Expected #{error}"
+  rescue error
+    true
+  end
+
+  def replay
+    GraphVectors.cases.sum do |entry|
+      Graph.open(entry.fetch(:graph)) do |model|
+        checks = entry.fetch(:vectors)
+        vectors = checks.map { |v| v.merge(outputs: v[:outputs].keys) }
+        results = model.vectors(vectors)
+        raise 'Missing vector result' unless results.size == checks.size
+        results.each_with_index do |actual, i|
+          expected = checks.fetch(i)[:outputs].transform_values { |value| value&.to_i }
+          raise "#{entry[:name]}[#{i}]: expected #{expected}, received #{actual}" unless actual == expected
+        end
+        checks.size
+      end
+    end
+  end
+
+  def handles
+    model = Graph.open(GraphVectors::Nested)
+    raise unless model.backend == :graph
+    raise unless model.run == {'result.0' => 165, 'result.1' => 165}
+    model.step(inputs: {'data.0' => 3, 'data.1' => 7})
+    saved = model.snapshot
+    model.write_register('left.saved', 19)
+    raise unless model.read_register('left.saved') == 19 && model.peek('right.q') == 7
+    model.restore(saved)
+    raise unless model.peek('left.q') == 3
+    model.reset
+    raise unless model.peek('left.q') == 165
+    reject(Graph::Error) { model.peek('missing') }
+    model.close
+    model.close
+    reject(Graph::Error) { model.run }
+
+    handle = nil
+    reject(ArgumentError) do
+      Graph.open(GraphVectors::RAM.elaborate) do |session|
+        handle = session
+        raise unless session.read_memory(:bank, count: 4) == [nil] * 4
+        session.write_memory(:bank, [5, 7], offset: 1)
+        raise unless session.read_memory(:bank, count: 4) == [nil, 5, 7, nil]
+        raise unless session.run(inputs: {address: 2}) == {'q' => 7}
+        session.reset
+        raise unless session.peek(:q).nil?
+        raise ArgumentError
+      end
+    end
+    raise 'Block leaked an open handle' unless handle.closed?
+    reject(Graph::Error) { Graph.open({format: 'malformed'}) }
+    Graph.open(GraphVectors::Widths, parameters: {bits: 129}) do |model|
+      max = (1 << 129) - 1
+      rows = model.batch(inputs: %i[a b], outputs: %i[full wrapped], rows: [[max, 1], [1, 5]], commit: false)
+      raise unless rows == [[max + 1, 0], [6, 6]]
+    end
+    Graph.open(GraphVectors::Register) do |model|
+      model.poke(:d, 17).poke(:clock, 1).evaluate
+      raise unless model.peek(:q) == 165 && model.commit.peek(:q) == 17
+      model.poke(:d, 99).commit
+      raise 'Repeated high caused a second edge' unless model.peek(:q) == 17
+      model.step(cycles: 2).poke(:d, 6)
+      raise unless model.peek(:clock) == 0 && model.peek(:q) == 99
+      rows = model.poke(:d, 7).vectors([{inputs: {clock: 1}, outputs: [:q], commit: true}])
+      raise unless rows == [{'q' => 7}]
+      model.poke(:d, 8).reset
+      raise unless model.peek(:d).zero? && model.peek(:q) == 165
+      reject(ArgumentError) { model.poke(:q, 2) }
+      reject(ArgumentError) { model.poke(:d, 2.5) }
+      reject(TypeError) { model.dup }
+      reject(TypeError) { model.clone }
+      GC.start
+      raise 'Copied handle released the live session' unless model.peek(:q) == 165
+    end
+  end
+
+  def hardware
+    dut = GraphVectors::Nested.new
+    raise unless dut.backend == :graph && dut.is_a?(GraphVectors::Nested)
+    dut.poke(:data, [7, 13]).step.expect(:result, [7, 13])
+    child = dut.subcomponents.fetch(:right)
+    raise unless child.backend == :graph && child.get_output(:q) == 13 && child.inputs[:d].get == 13
+    dut.reset.expect(:result, [2, 2])
+    dut.close
+    reject(Graph::Error) { child.peek(:q) }
+
+    counter = GraphVectors::Counter.new(backend: :graph)
+    reject(CIRCT::Typed::UnknownValue) { counter.peek(:count) }
+    counter.reset.poke(:enable, true).step(cycles: 10).expect(:count, 10)
+    counter.close
+    arithmetic = GraphVectors::Widths.elaborate(bits: 129)
+    arithmetic.simulate(backend: :graph) do |dut|
+      dut.poke(:a, (1 << 129) - 1).poke(:b, 1).expect(:wrapped, 0).expect(:full, 1 << 129)
+    end
+    arithmetic.simulate(backend: :ruby) { |dut| raise unless dut.backend == :ruby }
+  end
+
+  def classic
+    dut = Classic.new
+    raise unless dut.backend == :graph && dut.read_reg(:q) == 19 && dut.storage_snapshot.nil?
+    dut.write_reg(:q, 0x103)
+    dut.expect(:q, 3)
+    dut.bank[1, 2] = [7, 11]
+    dut.poke(:addr, 1).expect(:word, 7)
+    dut.poke(:we, 1).poke(:data, 5).poke(:clk, 1).commit
+    raise unless dut.bank.to_a == [0, 5, 11, 0] && dut.read_reg(:q) == 5
+    raise unless dut.bank.reverse == [0, 11, 5, 0] && dut.bank.drop(2) == [11, 0]
+    raise unless dut.storage_snapshot.fetch(:memories).values == [%w[0 5 11 0]]
+    dut.bank.fill(0)
+    raise unless dut.storage_snapshot.nil? && dut.peek(:word) == 0
+    Graph.open(dut.definition) do |model|
+      raise unless model.read_register(:q_reg) == 19 && model.read_memory(:bank, count: 4) == [0] * 4
+      model.write_register(:q_reg, 22).write_memory(:bank, [33], offset: 0)
+      raise unless model.peek(:q) == 22 && model.peek(:word) == 33
+      model.reset
+      raise unless model.peek(:q) == 19 && model.peek(:word) == 0
+    end
+  ensure
+    dut&.close
+  end
+end
+
+vectors = GraphInterpreterTest.replay
+GraphInterpreterTest.handles
+GraphInterpreterTest.hardware
+GraphInterpreterTest.classic
+abort 'Graph interpreter loaded a compiler or compiled backend' if defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
+puts "Verified #{vectors} graph vectors, raw graph handles and Ruby components."

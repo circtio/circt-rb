@@ -7,7 +7,16 @@ module RHDL
     module InstanceFactory
       def new(*args, **kwargs, &block)
         RHDL::DSL.require_ruby!
-        super
+        return super unless kwargs.key?(:backend) && !parameters.key?(:backend)
+        return super if instance_method(:initialize).parameters.any? { |kind, key| key == :backend && %i[key keyreq].include?(kind) }
+
+        # Existing classes may accept a positional name only. Keep the
+        # simulation choice out of their hardware parameters and callbacks.
+        backend = kwargs.delete(:backend)
+        allocate.tap do |dut|
+          dut.instance_variable_set(:@simulation_backend, backend)
+          dut.send(:initialize, *args, **kwargs, &block)
+        end
       end
     end
 

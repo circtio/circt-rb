@@ -68,7 +68,7 @@ raise unless fields.fetch(:bankPaths)[:items].size == 2
 raise unless sram.elaborate.native_graph[:modules].last[:objects].empty?
 puts 'Checked property values, static assertions and SRAM descriptions in Ruby.'
 
-if ENV.fetch('BACKENDS', 'ruby').split(',').any? { |name| name != 'ruby' }
+if (ENV.fetch('BACKENDS', 'ruby').split(',') - %w[ruby graph]).any?
   firrtl = MetadataBench.export(:firrtl)
   %w[propassert integer_add integer_mul integer_and integer_not integer_or integer_shr integer_shl
      prop_eq bool_and bool_or bool_xor list_concat string_concat].each do |op|

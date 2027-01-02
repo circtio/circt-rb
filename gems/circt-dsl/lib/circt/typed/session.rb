@@ -83,11 +83,16 @@ module CIRCT
     end
 
     class Definition
-      def simulate(backend:, **options)
+      def simulate(backend: nil, **options)
         raise Error, 'A simulation requires a block' unless block_given?
-        if backend == :ruby
-          raise Error, "Unused Ruby simulation options: #{options.keys}" unless options.empty?
-          return yield @klass.from_definition(self)
+        if backend.nil? || %i[ruby graph].include?(backend)
+          raise Error, "Unused interactive simulation options: #{options.keys}" unless options.empty?
+          dut = @klass.from_definition(self, backend: backend)
+          begin
+            return yield dut
+          ensure
+            dut.close
+          end
         end
         raise Unsupported, 'Load circt/sim for compiled simulation' unless defined?(CIRCT::Session)
         require_simulation!(backend)

@@ -6,7 +6,7 @@
 # segments. Values are decimal strings, with null for an unknown output.
 %w[circt-support circt-dsl circt-sim-ruby].each do |gem|
   $LOAD_PATH.unshift(File.expand_path("../gems/#{gem}/lib", __dir__))
-end
+end if $PROGRAM_NAME == __FILE__
 require 'json'
 require 'circt/sim/ruby'
 
@@ -131,7 +131,7 @@ module GraphVectors
     def initialize(name, klass, **params)
       @name = name
       @definition = klass.elaborate(top_name: klass.name.split('::').last, **params)
-      @dut = klass.from_definition(@definition)
+      @dut = klass.from_definition(@definition, backend: :ruby)
       @inputs, @outputs, @vectors = {}, {}, []
       @definition.ports.each do |key, port|
         port.type.each_leaf do |path, _, _|
@@ -303,6 +303,8 @@ module GraphVectors
   end
 end
 
-cases = GraphVectors.cases
-abort 'Loaded a compiler or native dependency' if defined?(CIRCT::NativeCore) || defined?(RHDL::Codegen) || defined?(Fiddle)
-puts JSON.generate(format: 'circt.graph-vectors.v1', cases: cases)
+if $PROGRAM_NAME == __FILE__
+  cases = GraphVectors.cases
+  abort 'Loaded a compiler or native dependency' if defined?(CIRCT::NativeCore) || defined?(RHDL::Codegen) || defined?(Fiddle)
+  puts JSON.generate(format: 'circt.graph-vectors.v1', cases: cases)
+end

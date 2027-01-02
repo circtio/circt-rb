@@ -36,7 +36,7 @@ class MemoryPorts < CIRCT::Component
 end
 
 def check_ports(dut)
-  if dut.backend == :ruby
+  if %i[ruby graph].include?(dut.backend)
     begin
       dut.peek(:sync_data)
       raise 'Read an unwritten word'
@@ -50,7 +50,7 @@ def check_ports(dut)
   %i[old_data new_data async_data sync_data].each { |pin| dut.expect(pin, 0x0a02) }
   dut.poke(:target, 2).poke(:data, [39, 48]).poke(:mask, [1, 0]).poke(:write_enable, 1).step
   dut.expect(:old_data, 0x0a02).expect(:new_data, 0x0a27).expect(:async_data, 0x0a27)
-  if dut.backend == :ruby
+  if %i[ruby graph].include?(dut.backend)
     begin
       dut.peek(:sync_data)
       raise 'Undefined read-under-write was treated as a specified value'

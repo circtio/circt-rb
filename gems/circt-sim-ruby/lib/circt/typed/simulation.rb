@@ -2,9 +2,28 @@
 
 module CIRCT
   module Typed
+    # Both interactive engines can export mutable memory images back to
+    # the compiler without rewriting the underlying hardware declaration.
+    module StorageSnapshot
+      def storage_snapshot
+        memories = {}
+        definition.storage_ids.each_value do |id|
+          words = banks.fetch(id).to_a
+          initial = definition.items.fetch(id)[:initial]
+          next if !initial && words.all?(&:zero?)
+          type = definition.types.fetch(id)
+          image = words.map { |word| type.cast(word).to_s }
+          memories[id] = image unless image == initial
+        end
+        images = children.transform_values(&:storage_snapshot).compact
+        {memories: memories, children: images} unless memories.empty? && images.empty?
+      end
+    end
+
     # One frame per hardware instance, even when instances share a generated
     # definition. A sample reads only the old state of the whole hierarchy.
     class Frame
+      include StorageSnapshot
       EMPTY = [].freeze
       attr_reader :definition, :path, :children, :banks, :revision, :observers
 
@@ -63,6 +82,17 @@ module CIRCT
 
       attr_writer :component
 
+      def backend = :ruby
+      def close = nil
+
+      def advance(commit)
+        changes, events = [], []
+        sample(commit, changes, events)
+        changes.each(&:call)
+        clear
+        events
+      end
+
       def clear
         @revision[0] += 1
       end
@@ -84,19 +114,6 @@ module CIRCT
         reg = definition.state_registers.fetch(name)
         @state[reg.id] = reg.type.cast(value)
         clear
-      end
-
-      def storage_snapshot
-        memories = {}
-        definition.storage_ids.each_value do |id|
-          words = @banks.fetch(id)
-          initial = item(id)[:initial]
-          next if !initial && words.all?(&:zero?)
-          image = words.map { |word| type(id).cast(word).to_s }
-          memories[id] = image unless image == initial
-        end
-        children = @children.transform_values(&:storage_snapshot).compact
-        {memories: memories, children: children} unless memories.empty? && children.empty?
       end
 
       def item(id) = @definition.items.fetch(id)

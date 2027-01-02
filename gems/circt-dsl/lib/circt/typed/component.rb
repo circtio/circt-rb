@@ -94,10 +94,10 @@ module CIRCT
       alias to_verilog_hierarchy to_verilog
     end
 
-    def self.from_definition(definition)
+    def self.from_definition(definition, backend: nil)
       RHDL::DSL.require_ruby!
       raise Typed::Error, 'Expected a definition of this generator' unless definition.klass == self
-      allocate.tap { |dut| dut.send(:initialize_definition, definition.name, definition) }
+      allocate.tap { |dut| dut.send(:initialize_definition, definition.name, definition, backend: backend) }
     end
 
     def parameter_values = @definition.params

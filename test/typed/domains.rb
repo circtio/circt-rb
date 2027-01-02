@@ -83,7 +83,7 @@ module DomainTests
       end
       puts "Verified clock relationships and custom domain selection on #{engine}."
     end
-    return if engines == [:ruby]
+    return if (engines - %i[ruby graph]).empty?
 
     fir = Crossing.export(:firrtl)
     raise 'Missing domain declaration' unless fir.include?('domain ClockDomain:') && fir.include?(' domains [')

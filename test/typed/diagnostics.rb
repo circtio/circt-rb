@@ -96,8 +96,10 @@ module TypedDiagnostics
           dut.poke(:d, 211).step.expect(:q, 211)
         else
           begin
-            dut.peek(:data) if dut.backend == :ruby
-            raise 'Invalidation produced a known value' if dut.backend == :ruby
+            if %i[ruby graph].include?(dut.backend)
+              dut.peek(:data)
+              raise 'Invalidation produced a known value'
+            end
           rescue CIRCT::Typed::UnknownValue
             # The data is intentionally unobservable until use is high.
           end
