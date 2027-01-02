@@ -14,7 +14,7 @@ module RHDL
 
     # Module/entity mixin for classes
     included do
-      extend InstanceFactory unless RUBY_ENGINE == 'mruby'
+      extend InstanceFactory
       class_attribute :_ports, :_signals, :_constants, :_processes
       class_attribute :_assignments, :_instances, :_generics
 

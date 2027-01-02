@@ -141,7 +141,6 @@ module RHDL
           @clock = clock
           @reset = reset
           @reset_kind = reset_kind
-          # mruby cannot reference a previous keyword in a default argument.
           @reset_active_low = reset_active_low.nil? ? Sequential.active_low_reset_name?(reset) : reset_active_low
           @reset_values = reset_values
           @block = block
@@ -155,8 +154,6 @@ module RHDL
         end
       end
 
-      # These internal values are also loaded by the browser's minimal mruby
-      # runtime, which has positional Struct constructors.
       SequentialAssign = Struct.new(:target, :expr, :origin)
       SequentialIR = Struct.new(:clock, :reset, :reset_values, :assignments, :reset_active_low, :reset_kind)
 

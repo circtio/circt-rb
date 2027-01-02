@@ -48,8 +48,8 @@ module RHDL
       include RHDL::DSL::Structure
       include RHDL::DSL::Vec
       include RHDL::DSL::Bundle
-      include RHDL::DSL::Codegen unless RUBY_ENGINE == 'mruby'
-      extend RHDL::DSL::InstanceFactory unless RUBY_ENGINE == 'mruby'
+      include RHDL::DSL::Codegen
+      extend RHDL::DSL::InstanceFactory
 
       class << self
         def inherited(subclass)

@@ -34,9 +34,8 @@ block can copy `words` with `words.each_with_index { |word, i| result[i] = word 
 and then set `result[index] = replacement`. An out-of-range index selects
 the nearest end of the vector, matching Ruby simulation.
 
-The browser terminal embeds mruby without regular expression support.
-Use `CIRCT::Component` there. Typed generators run in standard Ruby and IRB,
-including with `RHDL_MINIMAL_RUNTIME=1`.
+Generators run in standard Ruby and IRB, including with
+`RHDL_MINIMAL_RUNTIME=1`. The browser runs compiled WebAssembly models.
 
 Use the same SDK version for all CIRCT Ruby packages. See the
 [SDK guide](https://github.com/circtio/circt-rb)

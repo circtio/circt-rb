@@ -39,11 +39,9 @@ module RHDL
       class_methods do
         def inherited(subclass)
           super
-          # mruby runs the Class.new block before inherited. Keep definitions
-          # already declared on the child, after the parent's definitions.
-          subclass.instance_variable_set(:@_port_defs, _port_defs + subclass._port_defs)
-          subclass.instance_variable_set(:@_signal_defs, _signal_defs + subclass._signal_defs)
-          subclass.instance_variable_set(:@_parameter_defs, _parameter_defs.merge(subclass._parameter_defs))
+          subclass.instance_variable_set(:@_port_defs, _port_defs.dup)
+          subclass.instance_variable_set(:@_signal_defs, _signal_defs.dup)
+          subclass.instance_variable_set(:@_parameter_defs, _parameter_defs.dup)
         end
 
         def _port_defs
@@ -56,8 +54,7 @@ module RHDL
           return _port_defs unless _port_defs.any? { |port| port[:aggregate] }
 
           ports = _port_defs.flat_map do |port|
-            # mruby flattens a bare Hash into [key, value] pairs.
-            next [port] unless port[:count].is_a?(Symbol)
+            next port unless port[:count].is_a?(Symbol)
             next [] unless port[:member].zero?
 
             count = resolve_class_width(port[:count], parameters)
