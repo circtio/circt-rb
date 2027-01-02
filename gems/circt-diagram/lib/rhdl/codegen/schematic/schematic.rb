@@ -17,8 +17,7 @@ module RHDL
 
           design ||= top_class.to_circt_design
           hierarchy = hierarchical_ir_hash(top_class: top_class, design: design)
-          require 'rhdl/codegen/circt/typed_view'
-          sim_ir ||= CIRCT::TypedView.lower(design)
+          sim_ir ||= design.flat
         end
 
         live_names = if sim_ir.is_a?(CIRCT::IR::ModuleOp)

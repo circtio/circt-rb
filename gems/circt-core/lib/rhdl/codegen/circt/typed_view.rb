@@ -5,7 +5,7 @@ require_relative 'ir'
 module RHDL
   module Codegen
     module CIRCT
-      # Lazy compatibility objects for Ruby inspection, code generation and
+      # Decode verified module projections for inspection, raising and
       # schematics. The core already resolved SSA, memories and feedback.
       class TypedView
         class Unsupported < ArgumentError
@@ -15,10 +15,6 @@ module RHDL
             @operation = operation || message[/\A\S+ (\S+) at /, 1]
             super(message)
           end
-        end
-
-        def self.lower(design, prefix: '')
-          design.flat(prefix: prefix)
         end
 
         def self.decode(units)
