@@ -255,6 +255,28 @@ module SingleElaboration
     raise 'Lost latch' unless dut.latches.keys == [:held]
     raise 'Missing latch annotation' unless dut.module_options[:annotations].include?(kind: :latch, signal: :held)
     raise 'Wrong clock type' unless dut.types[q[:clock]].kind == :clock
+    raise 'Reset metadata mixed with preset' unless dut.state_defaults == {q: 7}
+
+    defaults = Class.new(CIRCT::Component) do
+      parameter :mask, default: 0xff
+      input :clk
+      input :rst
+      output :v, width: 8
+      output :count, type: sint(8)
+      output :lanes, type: vec(2, sint(4))
+      sequential(clock: :clk, reset_values: {v: 0xfa, lanes: [15, 1]}) do
+        v <= v
+        lanes <= lanes
+      end
+      sequential(clock: :clk, reset: :rst, reset_values: {count: :mask}) { count <= count }
+    end.elaborate
+    expected = {v: 250, count: -1, lanes: [-1, 1]}
+    raise 'Lost two-state defaults' unless defaults.state_defaults == expected
+    v = defaults.items[defaults.state_registers[:v].id]
+    raise 'Resetless defaults changed the hardware' if v.key?(:reset) || v.key?(:init) || v.key?(:preset)
+    count = defaults.items[defaults.state_registers[:count].id]
+    raise 'Incorrect signed reset' unless defaults.items[count[:init]][:value] == '-1'
+
   end
 
   def derived_edges

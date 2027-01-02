@@ -9,14 +9,15 @@ module CIRCT
       include Types
       attr_reader :checks, :name, :params, :items, :values, :types, :ports, :body, :drivers, :children, :klass, :loc
 
-      attr_reader :pin_aliases, :port_defaults, :state_registers, :latches, :memory_data
+      attr_reader :pin_aliases, :port_defaults, :state_registers, :state_defaults, :latches, :memory_data
 
       def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil, prefix: '',
                      memory_data: {}, bindings: {}, specializations: {})
         @bound_instances = bindings.transform_keys(&:to_sym)
         @specializations = specializations
         @memory_data = memory_data
-        @state_registers, @latches, @pin_aliases, @port_defaults = {}, {}, {}, {}
+        @state_registers, @state_defaults, @latches = {}, {}, {}
+        @pin_aliases, @port_defaults = {}, {}
         @klass = klass
         @module_prefix = prefix
         @name = (top_name || (klass.external? ? klass.module_name : prefix + klass.module_name)).to_s

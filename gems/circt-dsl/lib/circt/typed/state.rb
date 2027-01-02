@@ -146,12 +146,15 @@ module CIRCT
         return @state_registers.fetch(key) if @state_registers.key?(key)
         raise Error, "Cannot drive read-only #{key}" if signal.direction == :source
         options = {clock: @edge_clock, loc: loc}
-        if @edge_reset && @sequential.reset_values.key?(key)
-          options[:reset] = @edge_reset
-          options[:init] = initial_bits(signal, @sequential.reset_values.fetch(key))
+        if @sequential.reset_values.key?(key)
+          # Classic two-state simulation starts from these defaults even
+          # without a reset pin. Only an explicit preset changes power-on RTL.
+          value = initial_bits(signal.type, @sequential.reset_values.fetch(key))
+          @state_defaults[key] = value
+          options.merge!(reset: @edge_reset, init: value) if @edge_reset
         end
         if @sequential.initial_values.key?(key)
-          options[:preset] = initial_bits(signal, @sequential.initial_values.fetch(key))
+          options[:preset] = initial_bits(signal.type, @sequential.initial_values.fetch(key))
         end
         name = :"#{key}_reg"
         name = unique(name) if @names.key?(name)
@@ -166,9 +169,18 @@ module CIRCT
         state
       end
 
-      def initial_bits(signal, raw)
-        value = raw.is_a?(Symbol) && !signal.type.codes ? param(raw) : raw
-        value.is_a?(Integer) && signal.type.integer? ? signal.type.cast(value) : value
+      def initial_bits(type, raw)
+        value = raw.is_a?(Symbol) && !type.codes ? param(raw) : raw
+        return type.cast(type.code(value)) unless type.aggregate?
+
+        if type.kind == :vec
+          raise Error, "Expected #{type.inspect} initial value" unless value.is_a?(Array) && value.size == type.length
+          return value.map { |member| initial_bits(type.element, member) }
+        end
+        unless value.is_a?(Hash) && value.size == type.fields.size && value.keys.all? { |k| type.fields.key?(k) }
+          raise Error, "Expected #{type.inspect} initial value"
+        end
+        value.to_h { |name, member| [name, initial_bits(type[name], member)] }
       end
 
       # Only a direct holding mux or a one-bit gate with a path back to
