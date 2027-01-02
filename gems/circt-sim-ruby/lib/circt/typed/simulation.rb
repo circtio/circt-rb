@@ -20,9 +20,11 @@ module CIRCT
         @reads = definition.items.each_index.select { |i| item(i)[:op] == :read && item(item(i)[:memory])[:sync] }
         # The two-state Ruby shell starts classic registers at their
         # declared reset value. An explicit hardware preset wins below.
-        definition.state_registers.each_value do |reg|
-          init = item(reg.id)[:init]
-          @state[[reg.id]] = init ? read(init) : 0
+        definition.state_registers.each do |name, reg|
+          value = definition.state_defaults[name]
+          reg.type.each_leaf do |path, _, _|
+            @state[[reg.id, *path]] = value.nil? ? 0 : path.reduce(value, :[])
+          end
         end
         @registers.each do |id|
           values = item(id)[:preset]
