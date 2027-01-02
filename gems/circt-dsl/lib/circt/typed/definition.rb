@@ -83,7 +83,7 @@ module CIRCT
         validate_selections if ancestors.empty?
       rescue Error => e
         # Preserve the user frame even for failures deep in a type helper.
-        frame = e.backtrace_locations&.find { |f| !f.path.start_with?(__dir__, '<internal:') }
+        frame = e.backtrace_locations&.find { |f| !f.path.start_with?(SOURCE_PATH, '<internal:') }
         raise if !frame || e.message.include?("#{frame.path}:")
         raise e.class, "#{e.message} at #{frame.path}:#{frame.lineno}", e.backtrace
       end
@@ -124,12 +124,20 @@ module CIRCT
 
       def respond_to_missing?(method, priv = false) = @names.key?(method) || @pin_aliases.key?(method) || @params.key?(method) || super
 
+      SOURCE_PATH = __dir__.freeze
+      private_constant :SOURCE_PATH
+
       def origin
         return @current_origin if @current_origin
-        # Skip SDK frames, but keep calls inside helpers in the user's own file.
-        caller_locations(2, 20).each do |frame|
-          next if frame.path.start_with?(__dir__, '<internal:')
-          return [frame.path, frame.lineno]
+        # Most expressions need only a few frames. Walk deeper for helpers
+        # without allocating a full backtrace for every hardware operation.
+        offset = 2
+        while offset < 22 && (frames = caller_locations(offset, 5))
+          frames.each do |frame|
+            next if frame.path.start_with?(SOURCE_PATH, '<internal:')
+            return [frame.path, frame.lineno]
+          end
+          offset += 5
         end
         @loc
       end
