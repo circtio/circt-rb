@@ -186,6 +186,44 @@ pipe.set_input(:rst_n, 0)
 pipe.propagate
 raise 'Pipeline ignored asynchronous reset' unless pipe.get_output(:q).zero?
 
+# Separate top-level frames must agree on the inputs at an edge, just like
+# the two stages of Pipeline. The same edge also writes the sampled state.
+[false, true].each do |reverse|
+  first, last = Array.new(2) { Delay.new(bits: 4) }
+  memory = EnabledMemory.new
+  sim = RHDL::Sim::Simulator.new
+  clock = sim.add_clock(RHDL::Sim::Clock.new('clk'))
+  stages = [first, last, memory]
+  stages.reverse! if reverse
+  stages.each do |part|
+    CIRCT::Component.connect(clock, part.inputs.fetch(:clk))
+    sim.add_component(part)
+  end
+  CIRCT::Component.connect(first.outputs.fetch(:q), last.inputs.fetch(:d))
+  CIRCT::Component.connect(first.outputs.fetch(:q), memory.inputs.fetch(:data))
+  [first, last].each { |part| part.set_input(:rst_n, 1) }
+  memory.set_input(:enable, 1)
+  memory.set_input(:write, 1)
+  [9, 6, 4].zip([0, 9, 6], [1, 0, 9]).each do |data, previous, older|
+    first.set_input(:d, data)
+    sim.run(1)
+    raise 'External pipeline sampled new data' unless last.get_output(:q) == previous
+    raise 'RAM sampled the wrong write data' unless memory.mem_read(:bank, 0) == previous
+    raise 'RAM observed an extra write edge' unless memory.get_output(:q) == older
+  end
+  raise 'Unexpected clock count' unless clock.cycle_count == 3 && sim.time == 3
+end
+
+single = Delay.new
+peripheral = Struct.new(:calls) { def propagate = self.calls += 1 }.new(0)
+single.add_subcomponent(:monitor, peripheral)
+sim = RHDL::Sim::Simulator.new
+sim.add_component(single)
+clock = sim.add_clock(RHDL::Sim::Clock.new('clk'))
+CIRCT::Component.connect(clock, single.inputs.fetch(:clk))
+sim.run(2)
+raise 'Settling advanced a peripheral' unless peripheral.calls == 4
+
 class RouterWidths < CIRCT::Component
   parameter :inputs, default: 4
   parameter :outputs, default: -> { @inputs + 1 }

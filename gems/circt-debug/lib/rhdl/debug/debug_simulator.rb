@@ -97,8 +97,7 @@ module RHDL
           @current_cycle = cycle
 
           # Clock low -> high
-          @clocks.each(&:tick)
-          propagate_all
+          advance_clocks
           @waveform.capture_snapshot
 
           # Check breakpoints
@@ -117,8 +116,7 @@ module RHDL
           block&.call(self, cycle)
 
           # Clock high -> low
-          @clocks.each(&:tick)
-          propagate_all
+          advance_clocks
           @waveform.capture_snapshot
 
           @time += 1
@@ -131,12 +129,10 @@ module RHDL
       def step_cycle
         @current_cycle += 1
 
-        @clocks.each(&:tick)
-        propagate_all
+        advance_clocks
         @waveform.capture_snapshot if @waveform
 
-        @clocks.each(&:tick)
-        propagate_all
+        advance_clocks
         @waveform.capture_snapshot if @waveform
 
         @time += 1
@@ -145,8 +141,7 @@ module RHDL
 
       # Half cycle step (just clock edge)
       def step_half_cycle
-        @clocks.each(&:tick)
-        propagate_all
+        advance_clocks
         @waveform.capture_snapshot if @waveform
         check_breakpoints
       end

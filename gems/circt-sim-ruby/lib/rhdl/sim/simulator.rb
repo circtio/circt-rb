@@ -41,10 +41,8 @@ module RHDL
       def run(cycles)
         initialize_graph
         cycles.times do
-          @clocks.each(&:tick)
-          propagate_all
-          @clocks.each(&:tick)
-          propagate_all
+          advance_clocks
+          advance_clocks
           @time += 1
         end
       end
@@ -66,6 +64,15 @@ module RHDL
 
       private
 
+      def advance_clocks
+        initialize_graph
+        # New testbench inputs can reach a register through several
+        # combinational components, regardless of their registration order.
+        propagate_event_driven(settle: true) if @dependency_graph.connected? && !@clocks.empty?
+        @clocks.each(&:tick)
+        propagate_all
+      end
+
       # Attach dependency graph to all wires in a component
       def attach_graph_to_wires(component)
         component.inputs.each_value { |wire| wire.dependency_graph = @dependency_graph }
@@ -74,7 +81,7 @@ module RHDL
       end
 
       # Event-driven propagation - only evaluate dirty components
-      def propagate_event_driven
+      def propagate_event_driven(settle: false)
         max_iterations = 1000
         iterations = 0
 
@@ -82,12 +89,15 @@ module RHDL
           # Get components that need evaluation
           dirty_components = @dependency_graph.consume_dirty
 
-          dirty_components.each do |component|
+          @dependency_graph.propagate_batch(dirty_components) do |component|
             # Capture old output values
             old_outputs = component.outputs.transform_values(&:get)
 
-            # Propagate
-            component.propagate
+            if settle && component.method(:propagate).owner == Component
+              component.settle_outputs
+            else
+              component.propagate
+            end
 
             # Check if outputs changed and mark dependents
             component.outputs.each do |name, wire|
@@ -114,7 +124,7 @@ module RHDL
         iterations = 0
         begin
           changed = false
-          @components.each do |c|
+          @dependency_graph.propagate_batch(@components) do |c|
             old_outputs = c.outputs.transform_values { |w| w.get }
             c.propagate
             new_outputs = c.outputs.transform_values { |w| w.get }

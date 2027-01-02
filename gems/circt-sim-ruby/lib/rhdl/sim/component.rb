@@ -150,6 +150,13 @@ module CIRCT
       sample(true)
     end
 
+    # Publish combinational data without advancing a clock or peripheral.
+    def settle_outputs
+      @output_pins.each_value do |wire, id, path|
+        wire.set(@frame.read(id, path) || 0)
+      end
+    end
+
     def sample(commit)
       check_deadline if commit
       changes, events = [], []
@@ -157,9 +164,7 @@ module CIRCT
       changes.each(&:call)
       @frame.clear
       @cycle += 1 if commit
-      @output_pins.each_value do |wire, id, path|
-        wire.set(@frame.read(id, path) || 0)
-      end
+      settle_outputs
       @frame.observers.each(&:refresh)
       @peripherals&.each(&:propagate)
       @waves&.capture(self)

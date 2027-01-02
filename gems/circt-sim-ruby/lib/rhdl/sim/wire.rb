@@ -21,9 +21,7 @@ module RHDL
         new_val = val.is_a?(SignalValue) ? val : SignalValue.new(val, width: @width)
         if new_val.value != @value.value
           @value = new_val
-          notify_listeners
-          # Notify dependency graph if attached
-          @dependency_graph&.mark_wire_dirty(self)
+          @dependency_graph ? @dependency_graph.wire_changed(self) : notify_listeners
         end
       end
 

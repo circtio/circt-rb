@@ -37,6 +37,7 @@ module RHDL
       # Must be called after all components are added
       def build
         @dependents.clear
+        @connected = @wire_drivers.each_key.any? { |wire| !wire.sinks.empty? }
 
         @components.each do |component|
           # For each output wire of this component
@@ -48,6 +49,31 @@ module RHDL
             end
           end
         end
+      end
+
+      def connected? = @connected
+
+      # A register's new output may drive another register on the same
+      # clock. Publish those changes only after all frames sample the edge.
+      def propagate_batch(components, &block)
+        return components.each(&block) if components.size < 2 || @pending_outputs
+
+        pending = @pending_outputs = Set.new
+        begin
+          components.each(&block)
+        ensure
+          @pending_outputs = nil
+          pending.each(&:notify_listeners)
+        end
+      end
+
+      def wire_changed(wire)
+        if @pending_outputs && @wire_drivers.key?(wire)
+          @pending_outputs.add(wire)
+        else
+          wire.notify_listeners
+        end
+        mark_wire_dirty(wire)
       end
 
       # Mark a component as needing re-evaluation
@@ -86,6 +112,7 @@ module RHDL
 
       # Clear all state
       def clear
+        @connected = false
         @dependents.clear
         @wire_drivers.clear
         @wire_readers.clear
