@@ -81,6 +81,7 @@ module CIRCT
         end
         raise Error, "Unknown instance bindings #{@bound_instances.keys}" unless @bound_instances.empty?
         infer_widths
+        resolve_packed_feedback
         klass.interface&.validate!(self)
         validate_connections unless klass.simulation_only?
         infer_domains if @domains
