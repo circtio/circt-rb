@@ -6,44 +6,19 @@ module RHDL
       Diagnostic = Struct.new(:severity, :message, :line, :column, :op, keyword_init: true)
 
       class ImportResult
-        attr_reader :modules, :diagnostics, :module_spans, :op_census, :module_diagnostics
+        attr_reader :modules, :external_modules, :diagnostics, :module_spans, :op_census, :module_diagnostics
 
-        def self.compatibility_reader
-          return Import if defined?(Import)
-
-          raise FrontendError, "Legacy assembly requires the circt-import gem and require 'circt/import'"
+        # Read only verified libraries. A damaged source file produces a
+        # diagnostic report, never partial hardware recovered from the text.
+        def self.read(text, strict:, top:)
+          read_with_design(text, strict: strict, top: top).first
         end
 
-        def self.read(text, strict:, top:, extern_modules:, resolve_forward_refs:, llhd_only:)
-          if llhd_only || !resolve_forward_refs
-            return compatibility_reader.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules,
-                                    resolve_forward_refs: resolve_forward_refs, llhd_only: llhd_only)
-          end
-
-          design = Design.from_mlir(text, top: top)
-          from_design(design)
-        rescue Design::TopSelectionError => library
-          library.report
+        def self.read_with_design(text, strict:, top:)
+          Design.import_mlir(text, strict: strict, top: top)
         rescue ArgumentError => error
-          if error.is_a?(InvalidModule) && (historical?(text) || incomplete?(text, error))
-            return compatibility_reader.from_mlir(text, strict: strict, top: top, extern_modules: extern_modules)
-          end
-
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'import.verify')
-          new(modules: [], diagnostics: [diagnostic])
-        end
-
-        def self.historical?(text)
-          !text.b.start_with?("ML\xefR".b) &&
-            text.match?(/^\s*hw\.module\s+(?:private\s+)?@[^\n(]+\([^)]*\)\s*->\s*\(/)
-        end
-
-        # An extern allowlist does not excuse an unrelated verifier failure.
-        # Match diagnostics, never module names or source lines in the dump.
-        def self.incomplete?(text, error)
-          return false if text.b.start_with?("ML\xefR".b)
-
-          error.message.match?(/error: [^\n]*(?:Cannot find module definition|unknown module|does not reference a valid module|unknown symbol)/i)
+          [new(modules: [], diagnostics: [diagnostic]), nil]
         end
 
         # All executable data comes from the verified operation graph. The
@@ -63,7 +38,8 @@ module RHDL
           # A mixed HDL inventory can contain submodules that are not
           # reachable from the simulation top. Raise each definition once.
           selected = (block_given? ? yield : []).to_h { |mod| [mod.name.to_s, mod] }
-          names = definitions.values.reject(&:external?).map(&:name)
+          externals, internal = definitions.values.partition(&:external?)
+          names = internal.map(&:name)
           unless names.all? { |name| selected.key?(name) }
             bytes = NativeCore.call('library-modules', mlir, error: TypedView::Unsupported)
             TypedView.decode(JSON.parse(bytes)).each { |mod| selected[mod.name] ||= mod }
@@ -74,7 +50,7 @@ module RHDL
           modules = modules.map do |mod|
             mod.parameters.empty? ? mod : mod.with(parameters: mod.parameters.transform_keys(&:to_s))
           end
-          new(modules: modules, module_spans: spans, op_census: counts)
+          new(modules: modules, external_modules: externals.map(&:name), module_spans: spans, op_census: counts)
         rescue TypedView::Unsupported => error
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: error.operation || 'raise.typed_view')
           new(modules: [], diagnostics: [diagnostic], module_spans: spans, op_census: counts)
@@ -100,8 +76,9 @@ module RHDL
         end
         private_class_method :report_spans
 
-        def initialize(modules:, diagnostics: [], module_spans: {}, op_census: {}, module_diagnostics: {})
+        def initialize(modules:, external_modules: [], diagnostics: [], module_spans: {}, op_census: {}, module_diagnostics: {})
           @modules = modules
+          @external_modules = external_modules
           @diagnostics = diagnostics
           @module_spans = module_spans
           @op_census = op_census

@@ -253,7 +253,7 @@ module RHDL
           # Never rewrite a user's source in place. Normalization and
           # explicit stubs belong to this import's output directory.
           core = input
-          if needs_imported_core_cleanup?(File.read(input), stub_modules: options[:stub_modules])
+          if needs_imported_core_cleanup?(File.binread(input), stub_modules: options[:stub_modules])
             base = File.basename(input, File.extname(input))
             core = File.join(out_dir, "#{base}.core.mlir")
             FileUtils.cp(input, core)
@@ -289,9 +289,18 @@ module RHDL
           mixed_provenance = mixed_provenance&.dup
 
           import_result, design = with_timed_step('Parse/import CIRCT MLIR') do
-            RHDL::Codegen::CIRCT::Design.import_mlir(
-              File.read(mlir_out), strict: strict, top: top_name, extern_modules: extern_modules
+            RHDL::Codegen::CIRCT::ImportResult.read_with_design(
+              File.binread(mlir_out), strict: strict, top: top_name
             )
+          end
+          if strict && !extern_modules.empty?
+            # An allowlist can restrict typed declarations. It cannot supply
+            # the missing ports or definition of an unresolved instance.
+            (import_result.external_modules - extern_modules).each do |name|
+              import_result.diagnostics << RHDL::Codegen::CIRCT::Diagnostic.new(
+                severity: :error, op: 'import.closure', message: "External module @#{name} is not allowlisted"
+              )
+            end
           end
           emit_diagnostics(import_result.diagnostics)
           top_name ||= design&.top_name
@@ -619,7 +628,7 @@ module RHDL
         def cleanup_imported_core_mlir!(mlir_out:, top_name:)
           return nil unless File.file?(mlir_out)
 
-          text = File.read(mlir_out)
+          text = File.binread(mlir_out)
           stub_modules = options[:stub_modules]
           unless needs_imported_core_cleanup?(text, stub_modules: stub_modules)
             RHDL::Codegen::CIRCT::Verifier.verify!(text)
@@ -627,41 +636,17 @@ module RHDL
             return nil
           end
 
-          # Standalone fragments with missing definitions or explicit stubs
-          # use the compatibility preprocessor before linkage and verification.
-          if requested_stub_module_names(stub_modules).empty? && Array(options[:extern_modules]).empty?
-            with_timed_step('Cleanup imported CIRCT core MLIR') do
-              clean, = RHDL::Codegen::CIRCT::Compiler.normalize(mlir_out, wired_or: Array(options[:wired_or]))
-              design = RHDL::Codegen::CIRCT::Design.from_mlir(clean, top: top_name)
-              design.typed_modules if raise_to_dsl?
-              File.write(mlir_out, clean)
-            rescue ArgumentError => error
-              raise RuntimeError, "Imported CIRCT core cleanup failed: #{error.message}"
-            end
-            puts "Wrote cleaned CIRCT MLIR: #{mlir_out}"
-            return
-          end
-
-          cleanup = with_timed_step('Cleanup imported CIRCT core MLIR') do
-            text = RHDL::Codegen::CIRCT::Tooling.lower_core_control_flow(mlir_out) if text.include?('llhd.')
-            RHDL::Codegen::CIRCT::ImportCleanup.cleanup_imported_core_mlir(
-              text,
-              strict: options.fetch(:strict, true),
-              top: top_name,
-              extern_modules: Array(options[:extern_modules]).map(&:to_s),
-              stub_modules: stub_modules
+          with_timed_step('Cleanup imported CIRCT core MLIR') do
+            clean, = RHDL::Codegen::CIRCT::Compiler.normalize(
+              mlir_out, wired_or: Array(options[:wired_or]), stub_modules: Array(stub_modules)
             )
+            design = RHDL::Codegen::CIRCT::Design.from_mlir(clean, top: top_name)
+            design.typed_modules if raise_to_dsl?
+            File.write(mlir_out, clean)
+          rescue ArgumentError => error
+            raise RuntimeError, "Imported CIRCT core cleanup failed: #{error.message}"
           end
-          emit_diagnostics(cleanup.import_result.diagnostics)
-          unless cleanup.success?
-            error = cleanup.import_result.diagnostics.find { |diag| diag.severity.to_s == 'error' }
-            raise RuntimeError, ['Imported CIRCT core cleanup failed', error&.message].compact.join(': ')
-          end
-
-          RHDL::Codegen::CIRCT::Verifier.verify!(cleanup.cleaned_text)
-          File.write(mlir_out, cleanup.cleaned_text)
           puts "Wrote cleaned CIRCT MLIR: #{mlir_out}"
-          cleanup.import_result
         end
 
         def needs_imported_core_cleanup?(text, stub_modules: nil)

@@ -264,7 +264,7 @@ def handle_import(args)
       options[:tool_args] << v
     end
     opts.on('--[no-]strict', 'Enable strict no-skip import and strict raise checks (default: true)') { |v| options[:strict] = v }
-    opts.on('--extern NAME', 'Declare unresolved external module (repeatable)') { |v| options[:extern_modules] << v }
+    opts.on('--extern NAME', 'Allow an explicitly declared external module (repeatable)') { |v| options[:extern_modules] << v }
     opts.on('--report FILE', 'Write import report JSON (default: <out>/import_report.json)') { |v| options[:report] = v }
     opts.on('--[no-]raise', 'Generate Ruby files (default: true)') { |v| options[:raise_to_dsl] = v }
     opts.on('--[no-]format', 'Format raised RHDL output with SyntaxTree (default: false)') { |v| options[:format_output] = v }

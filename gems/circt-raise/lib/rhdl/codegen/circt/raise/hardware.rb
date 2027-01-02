@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'rhdl/codegen/circt/native_builder'
+require 'rhdl/codegen/circt/native_core'
+require_relative 'projection'
 
 module RHDL
   module Codegen
@@ -12,7 +13,7 @@ module RHDL
           attr_reader :plan, :features, :exprs, :bridges, :processes
 
           def initialize(mod)
-            data, @exprs = NativeBuilder.for_raising(mod)
+            data, @exprs = Projection.new.capture(mod)
             @processes = mod.processes.select(&:clocked)
             hints = {
               register_resets: mod.regs.filter_map do |reg|

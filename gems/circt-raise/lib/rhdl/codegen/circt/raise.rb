@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'digest/sha2'
 require 'fileutils'
 require 'set'
 require_relative 'raise/hardware'
@@ -162,19 +161,11 @@ module RHDL
             return ComponentResult.new(components: {}, namespace: namespace, diagnostics: diagnostics)
           end
 
-          # Keep one identity for the entire translation unit. Snippets of
-          # assembly can depend on file-scoped aliases and attributes.
-          source = nodes_or_mlir.is_a?(Design) ? nodes_or_mlir.mlir : nodes_or_mlir
-          if source_result.success? && source.is_a?(String) && !ImportResult.historical?(source)
-            source_digest = Digest::SHA256.hexdigest(source).freeze
-          end
-
           # Only publish completed components to the caller. A failed strict
           # conversion must not delete or replace existing constants.
           destination = namespace
           namespace = Module.new if strict
           components = {}
-          module_by_name = source_result.modules.each_with_object({}) { |mod, memo| memo[mod.name.to_s] = mod }
 
           pending = source_result.sources.map do |module_name, ruby|
             { module_name: module_name, ruby: ruby, last_error: nil }
@@ -194,7 +185,7 @@ module RHDL
 
               begin
                 namespace.send(:remove_const, class_name) if namespace.const_defined?(class_name, false)
-                path = if defined?(Source::Report) && source.is_a?(Source::Report)
+                path = if defined?(Source::Report) && nodes_or_mlir.is_a?(Source::Report)
                          "circt_raise/#{underscore(module_name)}.rb"
                        else
                          "(circt_raise/#{module_name}.rb)"
@@ -212,7 +203,6 @@ module RHDL
                 end
 
                 component = namespace.const_get(class_name, false)
-                attach_imported_circt_module!(component, module_by_name[module_name], source_digest: source_digest)
                 components[module_name] = component
                 loaded_this_pass = true
               rescue NameError => e
@@ -257,10 +247,6 @@ module RHDL
           end
 
           relink_instance_component_classes!(components)
-          components.each_value do |component|
-            component.instance_variable_set(:@_circt_import_signature, component.circt_declaration_signature)
-          end
-
           if strict
             if diagnostics.any? { |d| d.severity.to_s == 'error' }
               components.clear
@@ -273,14 +259,6 @@ module RHDL
             end
           end
           ComponentResult.new(components: components, namespace: destination, diagnostics: diagnostics)
-        end
-
-        def attach_imported_circt_module!(component_class, mod, source_digest: nil)
-          return unless component_class && mod
-
-          component_class.instance_variable_set(:@_imported_circt_module, mod)
-          component_class.instance_variable_set(:@_imported_circt_digest, source_digest)
-          component_class.instance_variable_set(:@_raised_from_imported_circt, true)
         end
 
         def relink_instance_component_classes!(components)
@@ -299,24 +277,18 @@ module RHDL
           end
         end
 
-        # Historical arrow signatures predate the pinned HW dialect. Only a
-        # source-generation request for that syntax can use the compatibility
-        # reader. A verified module or bytecode is always projected by the host.
-        def import_for_raising(input, top:, strict:)
+        # Every assembly and bytecode import goes through the pinned verifier.
+        def import_for_raising(input, top:)
           ImportResult.from_design(Design.from_mlir(input, top: top))
         rescue Design::TopSelectionError => library
           library.report
         rescue ArgumentError => error
-          if error.is_a?(InvalidModule) && ImportResult.historical?(input)
-            return Import.from_mlir(input, top: top, strict: strict)
-          end
-
           diagnostic = Diagnostic.new(severity: :error, message: error.message, op: 'raise.verify')
           ImportResult.new(modules: [], diagnostics: [diagnostic])
         end
 
         def resolve_modules_and_diagnostics(input, top: nil, strict: false)
-          input = import_for_raising(input, top: top, strict: strict) if input.is_a?(String)
+          input = import_for_raising(input, top: top) if input.is_a?(String)
           case input
           when ImportResult
             [input.modules, input.diagnostics.dup]
