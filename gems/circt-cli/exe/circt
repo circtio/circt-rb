@@ -431,6 +431,18 @@ def show_examples_help
         a2o           IBM A2O instruction tags and POWER program comparison
         boom          SonicBOOM branch recovery, renaming and RV64 program comparison
         nvdla         NVIDIA nv_small INT8 multiply-accumulate and convolution
+        atari2600     Catch sparks on an Atari 2600 with the TIA collision latch
+        apollo        Follow Luminary 099 through Apollo guidance computer gates
+        cray1         Double a 64-element vector with the Cray-1 instruction set
+        pdp1          Plot figures on the PDP-1 point display
+        amiga         Steer a sprite on the Amiga with a Copper color list
+        i4004         Check four-bit sums through an Intel 4004 and 4002 RAM
+        ym2151        Capture a stereo tone from a Yamaha YM2151
+        pdp11         Print Rule 90 through the PDP-11/70 DL11 interface
+        psx           Render a crystal with the PlayStation GTE and GPU
+        hp35          Use the HP-35 arithmetic core and keyboard
+        altair8800    Run the Altair 8800 panel and 88-2SIO console
+        snes          Collect glimmers on a Super Nintendo LoROM cartridge
         riscv-mini    Berkeley Chisel RISC-V core import and program tests
 
       Examples:
@@ -447,6 +459,9 @@ def show_examples_help
         #{command_name} examples a2o check
         #{command_name} examples boom demo
         #{command_name} examples nvdla demo
+        #{command_name} examples atari2600 demo --png harvest.png
+        #{command_name} examples psx build --rom-only --out tmp/rom
+        #{command_name} examples ym2151 demo --wav tone.wav
         #{command_name} examples riscv-mini check
 
     Run '#{command_name} examples <subcommand> --help' for more information.
@@ -663,7 +678,9 @@ def handle_examples(args)
     handle_examples_ao486(args)
   when 'sparc64'
     handle_examples_sparc64(args)
-  when 'sparc-t1', 'riscv-mini', 'sparc-t2', 'a2o', 'boom', 'nvdla'
+  when 'sparc-t1', 'riscv-mini', 'sparc-t2', 'a2o', 'boom', 'nvdla',
+       'atari2600', 'apollo', 'cray1', 'pdp1', 'amiga', 'i4004',
+       'ym2151', 'pdp11', 'psx', 'hp35', 'altair8800', 'snes'
     script = RHDL::CLI::Config.example_file!("#{subcommand.tr('-', '_')}/bin/#{subcommand}")
     exec(script, *args)
   when '-h', '--help', 'help', nil
