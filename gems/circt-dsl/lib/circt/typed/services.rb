@@ -86,14 +86,6 @@ module CIRCT
         @children.each_value { |child| child.require_simulation!(backend) }
       end
 
-      def child_definition(generator, params)
-        child = Definition.new(generator, params, ancestors: @ancestors, choices: @selections,
-                               layers: @enabled_layers, prefix: @module_prefix)
-        @option_groups.merge!(child.option_groups)
-        @declared_layers.concat(child.declared_layers)
-        child
-      end
-
       def validate_selections
         unknown = @selections.keys - @option_groups.keys
         raise Error, "Unknown instance options #{unknown}" unless unknown.empty?

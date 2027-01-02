@@ -12,7 +12,8 @@ module CIRCT
       attr_reader :pin_aliases, :port_defaults, :state_registers, :latches, :memory_data
 
       def initialize(klass, given, top_name: nil, ancestors: [], choices: {}, layers: nil, prefix: '',
-                     memory_data: {}, specializations: {})
+                     memory_data: {}, bindings: {}, specializations: {})
+        @bindings = bindings.transform_keys(&:to_sym)
         @specializations = specializations
         @memory_data = memory_data
         @state_registers, @latches, @pin_aliases, @port_defaults = {}, {}, {}, {}
@@ -26,8 +27,8 @@ module CIRCT
         @current = @body
         @unsized = {}
         @ancestors = ancestors
-        bindings = klass.bind(given)
-        @params = bindings.params
+        context = klass.bind(given)
+        @params = context.params
         signature = [klass, @params]
         raise Error, "Recursive instantiation of #{name}" if ancestors.include?(signature)
         @ancestors = ancestors + [signature]
@@ -37,7 +38,7 @@ module CIRCT
           declare(:input, :reset, klass.reset_kind || (ancestors.empty? ? bool : reset_type), loc: @loc)
         end
         klass.declarations.each do |decl|
-          type = decl.resolve(bindings)
+          type = decl.resolve(context)
           # Generated modules can redeclare a scalar pin. The first binding
           # determines that pin's type throughout the entire definition.
           if %i[input output].include?(decl.kind) && (pin = @ports[decl.name])
@@ -46,12 +47,14 @@ module CIRCT
           declare(decl.kind, decl.name, type, **decl.options, loc: decl.loc, resolved: true)
           default = decl.options[:default]
           if !default.nil? && decl.kind == :input
-            @port_defaults[decl.name] = bindings.default(default, type.width)
+            @port_defaults[decl.name] = context.default(default, type.width)
           end
         end
         declare_storage
+        declare_instances
         klass.blocks.each { |block| instance_exec(&block) }
         connect_storage
+        raise Error, "Unknown instance bindings #{@bindings.keys}" unless @bindings.empty?
         infer_widths
         klass.interface&.validate!(self)
         validate_connections unless klass.simulation_only?
@@ -223,20 +226,6 @@ module CIRCT
       def with_clock(clk, &block) = with_clock_and_reset(clk, @current_reset, &block)
       def with_reset(rst, &block) = with_clock_and_reset(@current_clock, rst, &block)
 
-      def instance(name, generator, **params)
-        raise Error, 'Expected a typed component class' unless generator.is_a?(Class) && generator <= Component
-        child = child_definition(generator, params)
-        # A child's inputs are sinks when viewed through its instance.
-        fields = child.ports.transform_values { |v| v.direction == :source ? v.type.flipped : v.type }
-        inst = add(bundle(**fields), name: name.to_sym, op: :instance, module: child.name)
-        @children[inst.id] = child
-        if generator.clocked?
-          connect(inst[:clock], clock)
-          connect(inst[:reset], reset)
-        end
-        inst
-      end
-
       def owned(value)
         raise Error, 'Expected an expression in this module' unless value.is_a?(Value) && value.owner.equal?(self)
         value
@@ -321,8 +310,9 @@ module CIRCT
       end
 
       def native_graph(monitors: nil)
-        modules, layers = [], {}
+        modules, layers, visited, next_suffix = [], {}, {}, {name => 0}
         insert = lambda do |mod|
+          next visited.fetch(mod) if visited.key?(mod)
           if mod.klass.simulation_only?
             callback = mod.klass.simulation_callback
             raise Unsupported, "#{mod.name} has a simulation-only #{callback.name} callback at #{callback.source_location.join(':')}"
@@ -353,21 +343,18 @@ module CIRCT
           end
           data = mod.module_options.merge(items: items, body: body, loc: mod.loc)
           data.delete(:tests) if monitors
-          name = mod.name
-          if !mod.equal?(self)
-            match = modules.find { |m| m[:generator] == name && data.all? { |k, v| m[k] == v } }
-            next [match[:name], observed] if match
-            suffix = 0
-            while name == self.name || modules.any? { |m| m[:name] == name }
-              suffix += 1
-              name = "#{mod.name}_#{suffix}"
-            end
+          module_name = mod.name
+          if !mod.equal?(self) && next_suffix.key?(module_name)
+            begin
+              suffix = next_suffix[mod.name] += 1
+              module_name = "#{mod.name}_#{suffix}"
+            end while next_suffix.key?(module_name)
           end
-          modules << data.merge(name: name, generator: mod.name)
-          [name, observed]
+          next_suffix[module_name] = 0
+          modules << data.merge(name: module_name)
+          visited[mod] = [module_name, observed]
         end
         _, observations = insert.call(self)
-        modules.each { |m| m.delete(:generator) }
         monitors&.concat(observations)
         graph = { format: 'circt.construction.v2', top: name, modules: modules }
         graph[:layers] = layers.map { |path, style| {name: path, style: style} } unless layers.empty?

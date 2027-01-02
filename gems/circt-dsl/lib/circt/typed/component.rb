@@ -63,9 +63,9 @@ module CIRCT
           _memories.empty? && _lookup_tables.empty? && !simulation_callback.nil?
       end
 
-      def elaborate(top_name: nil, choices: {}, layers: nil, memory_data: {}, **parameters)
+      def elaborate(top_name: nil, choices: {}, layers: nil, memory_data: {}, bindings: {}, **parameters)
         Typed::Definition.new(self, parameters, top_name: top_name, choices: choices,
-                              layers: layers, memory_data: memory_data)
+                              layers: layers, memory_data: memory_data, bindings: bindings)
       end
 
       def to_circt_design(top_name: nil, parameters: {}, fresh: false, choices: {}, layers: nil, memory_data: {})

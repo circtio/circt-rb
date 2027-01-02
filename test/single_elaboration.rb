@@ -65,7 +65,62 @@ module SingleElaboration
     raise 'Wire mismatch' unless declaration[:s].type.signed? && declaration[:s].width == 5
   end
 
+  def hierarchy
+    runs = []
+    cell = Class.new(CIRCT::Component) do
+      module_name 'Stage'
+      parameter :bits, default: 3
+      input :d, width: :bits
+      input :select, default: 1
+      output :q, type: uint(:bits)
+      behavior do
+        runs << param(:bits)
+        q <= mux(select, d, 0)
+      end
+    end
+    board = Class.new(CIRCT::Component) do
+      parameter :n, default: 5
+      input :type, width: :n
+      output :result, width: :n
+      instance :first, cell, bits: :n
+      instance :second, cell, bits: :n
+      instance :third, cell
+      wire type: [[:first, :d], [:third, :d]]
+      port [:first, :q] => [:second, :d]
+      port [:second, :q] => :result
+    end
+    dut = board.elaborate(top_name: 'System')
+    raise 'Redundant child execution' unless runs == [5, 3]
+    raise 'Incorrect specialization sharing' unless dut.children.values.uniq.size == 2
+    2.times do
+      graph = dut.native_graph
+      raise 'Hierarchy order' unless graph[:modules].map { |m| m[:name] } == %w[Stage Stage_1 System]
+      raise 'Missing clockless inputs' unless graph[:modules].last[:body].size == 7
+    end
+    raise 'Generator replay on export' unless runs == [5, 3]
+    board.elaborate(n: 6)
+    raise 'Stale specialization' unless runs == [5, 3, 6, 3]
+
+    stub = Class.new(CIRCT::Component) do
+      external 'clk_device'
+      input :clk, type: :clock
+      output :q, type: :clock
+    end.elaborate(top_name: 'clk_device')
+    wrapper = Class.new(CIRCT::Component) do
+      input :clk
+      output :q
+      instance :imported, cell
+      port :clk => [:imported, :clk]
+      port [:imported, :q] => :q
+    end
+    bound = wrapper.elaborate(bindings: {imported: stub})
+    raise 'Lost external binding' unless bound.children.values == [stub]
+    raise 'Missing clock cast' unless bound.items.any? { |e| e[:name] == :asClock }
+    reject(/instance|binding/i) { board.elaborate(bindings: {missing: stub}) }
+  end
+
   def check
+    hierarchy
     aggregates
     callback = Class.new(CIRCT::Component) do
       input :a
