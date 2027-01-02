@@ -2,6 +2,8 @@
 
 require 'fileutils'
 require 'rubygems'
+require 'rubygems/installer'
+require 'rubygems/package'
 require 'tmpdir'
 
 module PackageConsumer
@@ -11,6 +13,35 @@ module PackageConsumer
   }.freeze
 
   module_function
+
+  def install_local(name, home)
+    path = File.expand_path("../gems/#{name}/#{name}.gemspec", __dir__)
+    install(Gem::Specification.load(path), home)
+  end
+
+  def install(spec, home)
+    source = File.dirname(spec.loaded_from)
+    file = File.join(home, spec.file_name)
+    # Materialize linked sources and restore Git file modes in a temporary
+    # tree. A private checkout umask otherwise fails RubyGems' strict check.
+    Dir.mktmpdir(spec.name) do |stage|
+      spec.files.each do |entry|
+        from = File.join(source, entry)
+        to = File.join(stage, entry)
+        FileUtils.mkdir_p(File.dirname(to))
+        FileUtils.install(from, to, mode: File.executable?(from) ? 0o755 : 0o644)
+      end
+      Dir.chdir(stage) { Gem::Package.build(spec, false, true, file) }
+    end
+    installed = Gem::Installer.at(file, install_dir: home).install
+    spec.files.each do |entry|
+      dest = File.join(installed.full_gem_path, entry)
+      next if !File.symlink?(dest) && FileUtils.compare_file(File.join(source, entry), dest)
+
+      abort "Missing or changed payload in #{spec.full_name}: #{entry}"
+    end
+    installed
+  end
 
   # A third-party dependency may share its gem home with an older SDK or
   # optional boards. Copy just its installed payload, including native code.

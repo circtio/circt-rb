@@ -27,7 +27,9 @@ module RHDL
         end
 
         # Generate Verilog through CIRCT tooling (DSL -> MLIR -> external export).
-        def to_verilog_via_circt(top_name: nil, tool: RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL, extra_args: [])
+        def to_verilog_via_circt(top_name: nil, tool: nil, extra_args: [])
+          RHDL::DSL.require_compiler!
+          tool ||= RHDL::Codegen::CIRCT::Tooling::DEFAULT_VERILOG_EXPORT_TOOL
           RHDL::Codegen.verilog_via_circt(
             self,
             top_name: top_name,
@@ -38,11 +40,13 @@ module RHDL
 
         # Export this component's Ruby source metadata/content
         def to_source(relative_to: nil)
+          RHDL::DSL.require_compiler!
           RHDL::Codegen::Source.component_entry(self, relative_to: relative_to)
         end
 
         # Export schematic bundle for this component hierarchy
         def to_schematic(sim_ir: nil, runner: nil)
+          RHDL::DSL.require_compiler!
           RHDL::Codegen::Schematic.bundle(
             top_class: self,
             sim_ir: sim_ir,
@@ -81,6 +85,7 @@ module RHDL
         # Compile the complete hierarchy once. Explicit fresh builds exercise
         # the raised DSL without borrowing source text or imported operations.
         def to_circt_design(top_name: nil, parameters: {}, core_mlir_path: nil, fresh: false)
+          RHDL::DSL.require_compiler!
           RHDL::Codegen::CIRCT::Design.compile(
             self, top_name: top_name, parameters: parameters, core_mlir_path: core_mlir_path, fresh: fresh
           )
@@ -151,23 +156,11 @@ module RHDL
         end
 
         def build_circt_module(top_name: nil, parameters: {}, children: {}, memory_data: {})
+          RHDL::DSL.require_compiler!
           name = top_name || verilog_module_name
           resolved_params = resolve_codegen_parameters(parameters)
 
-          # Imported/generated DSL can occasionally contain duplicated port
-          # declarations with identical name/direction pairs. Keep the first
-          # declaration to produce valid CIRCT module signatures.
-          deduped_port_defs = []
-          seen_port_keys = {}
-          resolved_port_defs(resolved_params).each do |p|
-            key = [p[:name].to_s, p[:direction].to_s]
-            next if seen_port_keys[key]
-
-            seen_port_keys[key] = true
-            deduped_port_defs << p
-          end
-
-          ports = deduped_port_defs.map do |p|
+          ports = component_port_defs(resolved_params).map do |p|
             raw_width = p[:width]
             resolved_width = raw_width.is_a?(Symbol) ? (resolved_params[raw_width] || 1) : raw_width
             RHDL::Codegen::CIRCT::IR::Port.new(
@@ -184,6 +177,10 @@ module RHDL
 
           behavior_result = behavior_to_circt_assigns(parameters: resolved_params)
           assigns = behavior_result[:assigns].dup
+          if respond_to?(:_lookup_tables) && !_lookup_tables.empty?
+            widths = ports.to_h { |port| [port.name.to_sym, port.width] }
+            _lookup_tables.each_value { |table| assigns.concat(table.to_ir(widths: widths)) }
+          end
 
           seq_state = circt_sequential_state(resolved_params)
           processes = seq_state[:processes]
@@ -264,6 +261,10 @@ module RHDL
           wires = behavior_result[:wires]
           nets = (wires + instance_nets + instance_output_nets).uniq { |net| net.name.to_s }
 
+          if respond_to?(:state_machine_defined?) && state_machine_defined?
+            widths = (ports + nets + regs).to_h { |signal| [signal.name.to_sym, signal.width] }
+            _state_machine.synthesis(widths).append_to(regs, assigns, processes)
+          end
           instances = structure_to_circt_instances(instance_port_info, output_names)
 
           memories = []
@@ -294,6 +295,7 @@ module RHDL
         end
 
         def circt_sequential_state(parameters)
+          RHDL::DSL.require_compiler!
           return { processes: [], sequential_targets: Set.new, reset_values: {} } unless respond_to?(:execute_sequential_for_synthesis)
 
           sequential_irs = Array(execute_sequential_for_synthesis(parameters: parameters)).compact
@@ -392,55 +394,6 @@ module RHDL
           info
         end
 
-        def resolve_child_parameters(instance, parent)
-          instance.fetch(:parameters, {}).transform_values do |value|
-            value.is_a?(Symbol) ? parent.fetch(value, value) : value
-          end
-        end
-
-        def resolve_codegen_parameters(parameters)
-          resolved = _parameter_defs.reject { |_, default| default.is_a?(Proc) }.merge(parameters)
-          context = nil
-          _parameter_defs.each do |name, default|
-            next if resolved.key?(name)
-
-            context ||= Object.new
-            resolved.each { |key, value| context.instance_variable_set(:"@#{key}", value) }
-            resolved[name] = context.instance_exec(&default)
-          end
-          resolved.transform_values { |value| copy_parameter_value(value) }
-        end
-
-        def copy_parameter_value(value)
-          case value
-          when String then value.dup
-          when Array then value.map { |item| copy_parameter_value(item) }
-          when Hash then value.transform_values { |item| copy_parameter_value(item) }
-          else value
-          end
-        end
-
-        def evaluate_port_default(default_value, resolved_params:, resolved_width:)
-          return default_value.to_i unless default_value.is_a?(Proc)
-
-          eval_context = Object.new
-          resolved_params.each do |key, value|
-            eval_context.instance_variable_set(:"@#{key}", value)
-          end
-
-          result =
-            case default_value.arity
-            when 0
-              eval_context.instance_exec(&default_value)
-            when 1
-              eval_context.instance_exec(resolved_width, &default_value)
-            else
-              eval_context.instance_exec(resolved_width, resolved_params, &default_value)
-            end
-
-          result.to_i
-        end
-
         def to_ir(top_name: nil, parameters: {})
           to_circt_design(top_name: top_name, parameters: parameters, fresh: true).top_mlir
         end
@@ -450,7 +403,7 @@ module RHDL
         def circt_declaration_signature
           [
             _port_defs, _signal_defs, _parameter_defs, _instance_defs, _connection_defs,
-            @_behavior_block, @_sequential_blocks, @_memories, @_sync_writes, @_async_reads, @_sync_reads
+            @_behavior_block, @_sequential_blocks, @_state_machine, @_lookup_tables, @_memories, @_sync_writes, @_async_reads, @_sync_reads
           ].hash
         end
 
@@ -480,6 +433,7 @@ module RHDL
 
         # Generate CIRCT IR from Memory DSL definitions
         def memory_dsl_to_circt(memory_data = {}, parameters = {}, signal_widths: {})
+          RHDL::DSL.require_compiler!
           memories = []
           assigns = []
           write_ports = []
@@ -596,6 +550,7 @@ module RHDL
 
         # Generate CIRCT instances from structure definitions
         def structure_to_circt_instances(instance_port_info = {}, output_names = {})
+          RHDL::DSL.require_compiler!
           _instance_defs.map do |inst_def|
             component_class = inst_def[:component_class]
             # Build a map of port names to directions from the component class
@@ -654,6 +609,7 @@ module RHDL
         # Generate CIRCT assigns and wire declarations from the behavior block.
         # @param parameters [Hash] Instance parameters for parameterized widths
         def behavior_to_circt_assigns(parameters: {})
+          RHDL::DSL.require_compiler!
           return { assigns: [], wires: [] } unless behavior_defined?
 
           ctx = RHDL::Synth::Context.new(self, parameters: parameters)

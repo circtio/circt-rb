@@ -17,13 +17,14 @@ module RHDL
 
       def self.build(design, backend:, file:, tools:, target: RUBY_PLATFORM, cache: nil,
                      capabilities: [:signals], debug: false, **options)
+        file = validate_filename!(file)
         design.executable!
         features = capabilities.map(&:to_s).uniq.sort
         sources = debug && JSON.generate(design.debug_map.to_h)
         source_digest = sources && Digest::SHA256.hexdigest(sources)
         identity = { backend: backend.to_s, abi: ABI, target: target, tools: tools, options: options,
                      circt: Codegen::CIRCT::Verifier::RELEASE, capabilities: features }
-        key = design.model_key(backend, target: target, abi: ABI, tools: tools, options: options,
+        key = design.model_key(backend, file: file, target: target, abi: ABI, tools: tools, options: options,
                               capabilities: features, source_files: source_digest)
         root = File.expand_path(cache || File.join(ENV.fetch('XDG_CACHE_HOME') { '~/.cache' }, 'rhdl', 'models'))
         dir = File.join(root, key)
@@ -56,6 +57,16 @@ module RHDL
         load(dir, model_id: key, backend: backend, target: target)
       end
 
+      def self.validate_filename!(file)
+        unless file.is_a?(String) && file.match?(/\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z/) &&
+               !['manifest.json', SOURCE_FILE].include?(file)
+          raise ArgumentError, 'Invalid model file'
+        end
+
+        file.dup.freeze
+      end
+      private_class_method :validate_filename!
+
       def self.load(dir, model_id: nil, backend: nil, target: RUBY_PLATFORM)
         info = JSON.parse(File.read(File.join(dir, 'manifest.json')))
         # Guard against accidental metadata edits before interpreting port
@@ -68,8 +79,7 @@ module RHDL
         raise ArgumentError, 'Wrong model backend' if backend && info.fetch('backend') != backend.to_s
         raise ArgumentError, 'Stale model identity' if model_id && info.fetch('model_id') != model_id
 
-        file = info.fetch('file')
-        raise ArgumentError, 'Invalid model file' unless file.match?(/\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z/)
+        file = validate_filename!(info.fetch('file'))
         path = File.expand_path(file, dir)
         raise ArgumentError, 'Model must be a regular file' unless File.file?(path) && !File.symlink?(path)
 

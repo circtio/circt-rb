@@ -17,17 +17,8 @@ module RHDL
           private_class_method :new
 
           def self.compile(design, backend:, target: RUBY_PLATFORM, model_id: nil)
-            require_relative 'plan_encoder'
-            require 'rhdl/codegen/circt/typed_view'
-            id = model_id || design.model_key(backend, target: target, abi: VERSION)
-            model = RHDL::Codegen::CIRCT::TypedView.lower(design.executable!)
-            payload = PlanEncoder.new.encode(model)
-            raise ArgumentError, 'Rust plan exceeds maximum size' if payload.bytesize > MAX_BYTES
-
-            key = [id].pack('H*')
-            header = MAGIC + [VERSION, payload.bytesize].pack('V2') + key
-            checksum = Digest::SHA256.new.update(header).update(payload).digest
-            new((header << checksum << payload).freeze, id.freeze)
+            bytes = design.native_plan(backend: backend, target: target, model_id: model_id)
+            load(bytes.freeze, model_id: model_id)
           end
 
           def self.load(bytes, model_id: nil)

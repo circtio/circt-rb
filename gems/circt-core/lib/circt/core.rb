@@ -10,6 +10,7 @@ module CIRCT
   FrontendError = RHDL::Codegen::CIRCT::FrontendError
   Design = RHDL::Codegen::CIRCT::Design
   Host = RHDL::Codegen::CIRCT::Host
+  NativeCore = RHDL::Codegen::CIRCT::NativeCore
   Tooling = RHDL::Codegen::CIRCT::Tooling
 
   def self.compile(input, frontend:, **options)

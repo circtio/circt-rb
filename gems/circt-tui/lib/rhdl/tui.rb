@@ -2,6 +2,7 @@
 # Interactive terminal-based GUI for simulation and debugging
 
 require 'io/console'
+require 'circt/debug'
 
 require_relative 'tui/ansi'
 require_relative 'tui/box_draw'

@@ -11,6 +11,7 @@ module RHDL
 
       # The <= operator for assignments
       def <=(expr)
+        expr = @context.lit(expr, width: @width) if expr.is_a?(Integer) && expr.negative?
         synth_expr = expr.is_a?(Expr) ? expr : Literal.new(expr, bit_width(expr))
         @context.record_assignment(@name, @width, synth_expr)
       end

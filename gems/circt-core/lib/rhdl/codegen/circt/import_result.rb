@@ -63,11 +63,12 @@ module RHDL
           # A mixed HDL inventory can contain submodules that are not
           # reachable from the simulation top. Raise each definition once.
           selected = (block_given? ? yield : []).to_h { |mod| [mod.name.to_s, mod] }
-          modules = definitions.values.reject(&:external?).map do |definition|
-            selected.fetch(definition.name) do
-              TypedView.new(definitions, definition.name, local: true).build
-            end
+          names = definitions.values.reject(&:external?).map(&:name)
+          unless names.all? { |name| selected.key?(name) }
+            bytes = NativeCore.call('library-modules', mlir, error: TypedView::Unsupported)
+            TypedView.decode(JSON.parse(bytes)).each { |mod| selected[mod.name] ||= mod }
           end
+          modules = names.map { |name| selected.fetch(name) }
           # Import reports have always used string parameter keys. Keep the
           # immutable design's native symbol table separate from the report.
           modules = modules.map do |mod|

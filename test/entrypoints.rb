@@ -13,12 +13,14 @@ end
 abort 'Found a CPU board before installing examples' unless Gem::Specification.find_all_by_name('circt-cpu8').empty?
 
 entries = {
+  'circt/support' => 'CIRCT::VERSION',
   'circt/core' => 'CIRCT::Compiler',
   'circt/import' => 'CIRCT::Import',
   'circt/raise' => 'CIRCT::Raise',
   'circt/synth' => 'CIRCT::Synth',
   'circt/dsl' => 'CIRCT::Component',
   'circt/components' => 'CIRCT::HDL::HalfAdder',
+  'circt/sim/ruby' => 'CIRCT::Sim::Simulator',
   'circt/sim' => 'CIRCT::Session',
   'circt/sim/rust' => 'CIRCT::Sim::Native::IR::Simulator',
   'circt/sim/verilator' => 'CIRCT::Sim::Native::Verilog::Verilator::Runtime',
@@ -32,13 +34,16 @@ entries = {
   'circt' => 'CIRCT::Verifier'
 }
 
-env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'RUBYLIB' => nil, 'PATH' => '' }
+# Even a prebuilt package or a populated user cache cannot supply a
+# compiler to these shell probes. Calling the bridge must fail immediately.
+env = { 'RUBYOPT' => nil, 'BUNDLE_GEMFILE' => nil, 'RUBYLIB' => nil, 'PATH' => '',
+        'CIRCT_HOST_BIN' => File.expand_path('nonexistent-compiler') }
 entries.each do |entry, constant|
   code = <<~'RUBY'
     require 'rubygems'
     entry, constant = ARGV
     name = entry.tr('/', '-')
-    gem name, '= 0.1.0.pre.1'
+    gem name, '= 0.2.0.pre.1'
     declared = Gem.loaded_specs.keys
     require entry
     Object.const_get(constant)
@@ -64,6 +69,13 @@ entries.each do |entry, constant|
       require 'rhdl/codegen/source/component_tree'
       abort 'Core pulled in the Ruby interpreter' if defined?(RHDL::Sim::Component)
       abort 'Missing host sources' unless CIRCT::Host::SOURCES.all? { |file| File.file?(file) && !File.symlink?(file) }
+    elsif %w[circt/support circt/dsl circt/components circt/sim/ruby].include?(entry)
+      abort "#{entry} pulled in a compiler" if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen) || defined?(Fiddle)
+      abort "#{entry} installed a compiler" if declared.include?('circt-core')
+      unless entry == 'circt/sim/ruby'
+        abort "#{entry} pulled in the interpreter" if defined?(CIRCT::Sim::Simulator) || defined?(CIRCT::Typed::Frame)
+        abort "#{entry} installed the interpreter" if declared.include?('circt-sim-ruby')
+      end
     elsif entry == 'circt/sim'
       require 'fiddle'
       version = Gem.loaded_specs.fetch('fiddle').version.to_s
@@ -81,18 +93,37 @@ entries.each do |entry, constant|
     elsif entry == 'circt'
       require 'rhdl'
       require 'rhdl/cli'
+      abort 'Missing Ruby interpreter' unless defined?(CIRCT::Typed::Frame) && defined?(CIRCT::Sim::Simulator)
       abort 'Incompatible legacy require' unless CIRCT::HDL.equal?(RHDL::HDL)
     end
   RUBY
   system(env, RbConfig.ruby, '-e', code, entry, constant, exception: true)
 end
 
-# Bypass RubyGems entirely. Only Ruby's standard library and the two selected
-# lib directories are visible. No compiler, native backend or board is loaded.
-paths = %w[circt-core circt-dsl].map do |name|
-  File.join(Gem::Specification.find_by_name(name, '= 0.1.0.pre.1').full_gem_path, 'lib')
+# Legacy tool entry points must also work in a fresh interpreter, without
+# the umbrella gem loading the Ruby simulator or debugger on their behalf.
+%w[rhdl/debug rhdl/tui].each do |entry|
+  program = <<~'RUBY'
+    require ARGV.first
+    sim = if ARGV.first == 'rhdl/tui'
+            RHDL::TUI::SimulatorTUI.new.simulator
+          else
+            RHDL::Debug::DebugSimulator.new
+          end
+    abort 'Missing debug simulator' unless sim.is_a?(RHDL::Sim::Simulator)
+    sim.add_clock(RHDL::Sim::Clock.new('clk'))
+    sim.probe(RHDL::Sim::Wire.new('data', width: 8))
+    abort 'Debugger loaded a compiler' if defined?(CIRCT::Compiler) || defined?(RHDL::Codegen)
+  RUBY
+  system(env, RbConfig.ruby, '-e', program, entry, exception: true)
 end
-minimal = <<~'RUBY'
+
+# Run the same truth table in a normal installed session and a minimal
+# interpreter with only the three pure Ruby lib directories on the load path.
+paths = %w[circt-support circt-dsl circt-sim-ruby].map do |name|
+  File.join(Gem::Specification.find_by_name(name, '= 0.2.0.pre.1').full_gem_path, 'lib')
+end
+reference = <<~'RUBY'
   require 'circt/dsl'
   class AndGate < CIRCT::Component
     include CIRCT::DSL::Behavior
@@ -108,10 +139,14 @@ minimal = <<~'RUBY'
     gate.propagate
     abort 'wrong reference result' unless gate.get_output(:y) == (a & b)
   end
-  abort 'unexpected dependencies' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
+  abort 'reference loaded Fiddle or a backend' if defined?(Fiddle) || defined?(CIRCT::Session)
+  if RHDL.minimal_runtime?
+    abort 'minimal reference loaded compiler or gems' if defined?(Gem) || defined?(CIRCT::Compiler) || defined?(CIRCT::NativeCore)
+  end
 RUBY
+system(env, RbConfig.ruby, '-e', reference, exception: true)
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
-       paths.join(File::PATH_SEPARATOR), '-e', minimal, exception: true)
+       paths.join(File::PATH_SEPARATOR), '-e', reference, exception: true)
 system(env.merge('RHDL_MINIMAL_RUNTIME' => '1'), RbConfig.ruby, '--disable-gems', '-I',
        paths.join(File::PATH_SEPARATOR), File.join(__dir__, 'vector_ports.rb'), exception: true)
 puts "Loaded #{entries.length} SDK gems independently and ran the tool-free interpreter."

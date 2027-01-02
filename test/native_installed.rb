@@ -13,7 +13,7 @@ engines = case ARGV
           when ['--all'] then %i[interpreter jit compiler]
           else abort 'Usage: native_installed.rb [--all]'
           end
-gem 'circt-sim', '= 0.1.0.pre.1'
+gem 'circt-sim', '= 0.2.0.pre.1'
 executable = Gem.bin_path('circt-sim', 'circt-native', Gem.loaded_specs.fetch('circt-sim').version)
 help, _, status = Open3.capture3(RbConfig.ruby, executable, '--help')
 raise 'missing circt-native help' unless status.success? && help.include?('circt-native build')

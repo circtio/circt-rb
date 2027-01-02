@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
+require 'rhdl/dsl/branching'
+
 module RHDL
   module Synth
     # Context for evaluating behavior blocks in synthesis mode
     # Generates IR expressions instead of computing values
     class Context
+      include RHDL::DSL::Branching
       attr_reader :assignments, :locals
 
       # @param component_class [Class] The component class
@@ -15,7 +18,9 @@ module RHDL
         @origins = {}
         @locals = []
         @port_widths = {}
+        @port_directions = {}
         @vec_defs = {}
+        @vector_wires = {}
         @parameters = parameters
 
         # Build resolved parameter values (defaults + overrides)
@@ -31,6 +36,7 @@ module RHDL
         ports = component_class.resolved_port_defs(@resolved_params)
         ports.each do |p|
           @port_widths[p[:name]] = resolve_width.call(p[:width])
+          @port_directions[p[:name]] = p[:direction]
         end
         component_class._signal_defs.each do |s|
           @port_widths[s[:name]] = resolve_width.call(s[:width])
@@ -58,6 +64,19 @@ module RHDL
 
           vec_name = vd[:name]
           define_singleton_method(vec_name) { VecProxy.new(vec_name, @vec_defs[vec_name], self) }
+          next if vd[:direction]
+
+          count.times do |i|
+            name = :"#{vec_name}_#{i}"
+            raise ArgumentError, "Conflicting vector signal #{name}" if @port_widths.key?(name)
+
+            @vector_wires[name] = @port_widths[name] = width
+            define_singleton_method(name) { OutputProxy.new(name, width, self) }
+          end
+        end
+        component_class._bundle_defs.each do |bd|
+          bundle = BundleProxy.new(bd, self)
+          define_singleton_method(bd[:name]) { bundle }
         end
       end
 
@@ -68,8 +87,8 @@ module RHDL
         instance_eval(&block)
       end
 
-      def record_assignment(target_name, target_width, expr)
-        site = caller_locations(2, 1)&.first if respond_to?(:caller_locations, true)
+      def record_assignment(target_name, target_width, expr, site: nil)
+        site ||= caller_locations(2, 1)&.first if respond_to?(:caller_locations, true)
         @origins[target_name] = [site.absolute_path || site.path, site.lineno] if site
         @assignments << { target: target_name, width: target_width, expr: expr }
       end
@@ -126,19 +145,23 @@ module RHDL
         wire_assigns + outputs.values
       end
 
-      # Get wire declarations for locals
+      # Internal vector lanes are named wires, just like locals.
       def wire_declarations
-        @locals.map do |local_var|
+        wires = @locals.map do |local_var|
           RHDL::Codegen::CIRCT::IR::Net.new(name: local_var.name, width: local_var.width)
         end
+        @vector_wires.each do |name, width|
+          wires << RHDL::Codegen::CIRCT::IR::Net.new(name: name, width: width)
+        end
+        wires
       end
 
       # Helper for conditional expressions (mux)
       def mux(condition, when_true, when_false)
         cond = wrap_expr(condition)
-        true_expr = wrap_expr(when_true)
-        false_expr = wrap_expr(when_false)
-        width = [true_expr.width, false_expr.width].max
+        width = [DSL::Branching.width(when_true), DSL::Branching.width(when_false)].max
+        true_expr = wrap_arm(when_true, width)
+        false_expr = wrap_arm(when_false, width)
         Mux.new(cond, true_expr, false_expr, width)
       end
 
@@ -181,6 +204,24 @@ module RHDL
         @port_widths[name] || 1
       end
 
+      def input_val(name)
+        key = name.to_sym
+        return 0 unless @port_directions[key] == :in
+
+        SignalProxy.new(key, port_width(key))
+      end
+
+      def output_set(name, value)
+        key = name.to_sym
+        return unless @port_directions[key] == :out
+
+        record_assignment(key, port_width(key), wrap_expr(value))
+      end
+
+      def each_bit(signal)
+        signal.width.times { |i| yield signal[i], i }
+      end
+
       # Reduction OR - any bit set
       def reduce_or(signal)
         wrapped = wrap_expr(signal)
@@ -209,11 +250,12 @@ module RHDL
       # keys and grouped keys like { [2, 3] => expr }.
       def case_expr(selector, cases, default: 0, width:)
         sel = wrap_expr(selector)
-        result = wrap_expr(default)
+        declared_width = width || DSL::Branching.case_width(cases, default)
+        result = wrap_arm(default, declared_width)
         inferred_width = result.width
 
         cases.reverse_each do |raw_keys, expr|
-          wrapped = wrap_expr(expr)
+          wrapped = wrap_arm(expr, declared_width)
           inferred_width = [inferred_width, wrapped.width].max
           Array(raw_keys).reverse_each do |value|
             # Labels compare as integers. Truncating them to a literal would
@@ -245,6 +287,29 @@ module RHDL
 
       private
 
+      def capture_branch(&block)
+        outer = @assignments
+        @assignments = []
+        instance_eval(&block)
+        values = @assignments.to_h { |assignment| [assignment[:target], assignment[:expr]] }
+        return values if values.size == @assignments.size
+
+        # Keep the ordered writes until lowering. Taking only the last write
+        # here would turn the unselected lanes of an update into self loops.
+        values.keys.to_h do |name|
+          [name, BranchValue.new(@assignments, name, @port_widths.fetch(name))]
+        end
+      ensure
+        @assignments = outer
+      end
+
+      def write_branch(name)
+        width = @port_widths.fetch(name)
+        # record_assignment captured the source line inside each arm. Keep
+        # that origin instead of replacing it with the branch builder's site.
+        @assignments << { target: name, width: width, expr: yield(width) }
+      end
+
       def wrap_expr(expr)
         case expr
         when Expr
@@ -256,8 +321,24 @@ module RHDL
         end
       end
 
+      def wrap_arm(expr, width)
+        expr.is_a?(Integer) && expr.negative? ? lit(expr, width: width) : wrap_expr(expr)
+      end
+
       def resize_ir(ir_expr, target_width)
         RHDL::Codegen::CIRCT::IR::Resize.new(expr: ir_expr, width: target_width)
+      end
+    end
+
+    # A branch with defaults followed by overrides must see its own defaults
+    # and the bindings in effect on entry, without changing its sibling arms.
+    class BranchValue < Expr
+      include DSL::Branching::OrderedWrites
+
+      def initialize(assignments, name, width)
+        super(width)
+        @assignments = assignments
+        @name = name
       end
     end
 
@@ -284,6 +365,32 @@ module RHDL
       end
     end
 
+    # Refer to the same flattened pins for dotted and direct bundle access.
+    class BundleProxy
+      def initialize(definition, context)
+        @fields = {}
+        @directions = {}
+        definition[:bundle_class].fields.each do |field|
+          @fields[field.name] = context.public_send(:"#{definition[:name]}_#{field.name}")
+          @directions[field.name] = definition[:flipped] ? field.flipped_direction : field.direction
+        end
+      end
+
+      def method_missing(name, *args, &block)
+        return @fields.fetch(name) if field?(name)
+
+        super
+      end
+
+      def respond_to_missing?(name, include_private = false)
+        field?(name) || super
+      end
+
+      def field?(name) = @fields.key?(name)
+      def field_direction(name) = @directions[name]
+      def to_h = @fields.dup
+    end
+
     # Proxy for Vec access in behavior blocks (synthesis mode)
     # Generates mux trees for hardware-indexed access
     class VecProxy
@@ -300,21 +407,59 @@ module RHDL
       # Hardware index: generates mux tree
       def [](index)
         if index.is_a?(Integer)
-          # Constant index - reference the flattened port directly
-          port_name = "#{@name}_#{index}"
-          SignalProxy.new(port_name, @vec_def[:width])
+          SignalProxy.new(lane_name(index), element_width)
         else
           # Hardware index - generate mux expression
           VecAccess.new(@name, @vec_def, index, @context)
         end
       end
 
+      def []=(index, value)
+        raise ArgumentError, "Cannot drive input vector #{@name}" if @vec_def[:direction] == :input
+
+        site = caller_locations(1, 1).first
+        expr = value.is_a?(Integer) ? @context.lit(value, width: element_width) : value
+        if index.is_a?(Integer) || count == 1
+          @context.record_assignment(lane_name(count == 1 ? 0 : index), element_width, expr, site: site)
+          return
+        end
+
+        # Dynamic updates retain earlier assignments on other lanes. Without
+        # an explicit default those lanes would require implicit storage.
+        driven = @context.assignments.to_h { |assignment| [assignment[:target], true] }
+        count.times do |i|
+          name = lane_name(i)
+          unless driven[name]
+            raise ArgumentError, "Dynamic write to #{@name} needs a combinational default for #{name}"
+          end
+
+          selected = i == count - 1 ? index >= i : index == i
+          driver = @context.mux(selected, expr, self[i])
+          @context.record_assignment(name, element_width, driver, site: site)
+        end
+      end
+
+      def each
+        count.times { |i| yield self[i] }
+      end
+
+      def each_with_index
+        count.times { |i| yield self[i], i }
+      end
+
       def count
         @vec_def[:count]
       end
+      alias length count
 
       def element_width
         @vec_def[:width]
+      end
+
+      private
+
+      def lane_name(index)
+        :"#{@name}_#{index.clamp(0, count - 1)}"
       end
     end
 
@@ -333,41 +478,13 @@ module RHDL
 
       def to_ir(cache = nil)
         memoize_ir(cache) do
-          count = @vec_def[:count]
-          element_width = @vec_def[:width]
-
-          result = RHDL::Codegen::CIRCT::IR::Signal.new(
-            name: "#{@vec_name}_#{count - 1}",
-            width: element_width
-          )
-
-          (count - 2).downto(0) do |i|
-            element_signal = RHDL::Codegen::CIRCT::IR::Signal.new(
-              name: "#{@vec_name}_#{i}",
-              width: element_width
-            )
-
-            index_ir = if @index.respond_to?(:to_ir)
-                         @index.to_ir(cache)
-                       else
-                         RHDL::Codegen::CIRCT::IR::Signal.new(name: @index.to_s, width: index_width)
-                       end
-            condition = RHDL::Codegen::CIRCT::IR::BinaryOp.new(
-              op: :==,
-              left: index_ir,
-              right: RHDL::Codegen::CIRCT::IR::Literal.new(value: i, width: index_width),
-              width: 1
-            )
-
-            result = RHDL::Codegen::CIRCT::IR::Mux.new(
-              condition: condition,
-              when_true: element_signal,
-              when_false: result,
-              width: element_width
-            )
-          end
-
-          result
+          # Use normal signal reads so an indexed lookup between two writes
+          # observes the earlier assignment, including its width truncation.
+          lanes = VecProxy.new(@vec_name, @vec_def, @context)
+          last = lanes.count - 1
+          choices = (0...last).to_h { |i| [i, lanes[i]] }
+          selector = @index.respond_to?(:to_ir) ? @index : SignalProxy.new(@index.to_sym, index_width)
+          @context.case_expr(selector, choices, default: lanes[last], width: width).to_ir(cache)
         end
       end
 

@@ -1,0 +1,156 @@
+# frozen_string_literal: true
+
+# Before loading circt-sim-ruby, define a hierarchy and multiple independent
+# clocked designs. The interpreter must also work when attached this late.
+require 'circt/dsl'
+
+class Decoder < CIRCT::Component
+  include CIRCT::DSL::Behavior
+  input :sel, width: 2
+  input :a, width: 4
+  output :y, width: 4
+  output :valid
+  output :priority, width: 4
+
+  behavior do
+    shifted = local(:shifted, a[2..0].concat(lit(0, width: 1)), width: 4)
+    case_of sel do |branches|
+      branches.when([0, 1]) do
+        y <= shifted
+        valid <= 1
+      end
+      branches.when(2) { y <= ~a }
+      branches.default do
+        y <= 0
+        valid <= 0
+      end
+    end
+    if_chain do |branches|
+      branches.when_cond(sel == 1) { priority <= a }
+      branches.when_cond(sel < 2) { priority <= shifted }
+    end
+  end
+end
+
+class EnabledMemory < CIRCT::Component
+  include CIRCT::DSL::Memory
+  input :clk
+  input :enable
+  input :write
+  input :addr
+  input :data, width: 4
+  output :q, width: 4
+  memory :bank, depth: 2, width: 4, initial: [1, 2]
+  sync_write :bank, clock: :clk, enable: [:write, :&, :enable], addr: :addr, data: :data
+  sync_read :q, from: :bank, clock: :clk, addr: :addr
+end
+
+class SharedClock < CIRCT::SequentialComponent
+  include CIRCT::DSL::Sequential
+  input :clk
+  input :addr
+  output :q
+  output :value, width: 4
+  sequential clock: :clk do
+    q <= addr
+  end
+
+  include CIRCT::DSL::Memory
+  memory :bank, depth: 2, width: 4, initial: [5, 9]
+  sync_read :value, from: :bank, clock: :clk, addr: :addr
+end
+
+class DecodeState < CIRCT::SequentialComponent
+  include CIRCT::DSL::StateMachine
+  input :clk
+  input :rst
+  input :start
+  output :busy
+  state_machine clock: :clk, reset: :rst do
+    state :idle, value: 0 do
+      output busy: 0
+      transition to: :run, when_cond: :start
+    end
+    state :run, value: 1 do
+      output busy: 1
+      transition to: :idle, after: 2
+    end
+    initial_state :idle
+  end
+end
+
+class Delay < CIRCT::SequentialComponent
+  include CIRCT::DSL::Sequential
+  parameter :bits, default: 2
+  input :clk
+  input :rst_n
+  input :d, width: :bits
+  output :q, width: :bits
+  sequential clock: :clk, reset: :rst_n, reset_values: {q: 0} do
+    q <= d
+  end
+end
+
+class Pipeline < CIRCT::Component
+  parameter :bits, default: 4
+  input :clk
+  input :rst_n
+  input :d, width: :bits
+  output :q, width: :bits
+  instance :first, Delay, bits: :bits
+  instance :last, Delay, bits: :bits
+  port :clk => [:first, :clk], :rst_n => [:first, :rst_n], :d => [:first, :d]
+  port :clk => [:last, :clk], :rst_n => [:last, :rst_n]
+  port [:first, :q] => [:last, :d]
+  port [:last, :q] => :q
+end
+
+def tick(dut, **inputs)
+  inputs.each { |name, value| dut.set_input(name, value) }
+  [0, 1].each do |clk|
+    dut.set_input(:clk, clk)
+    dut.propagate
+  end
+end
+
+abort 'Declared designs started simulation' if defined?(CIRCT::Sim::Simulator)
+decoder = Decoder.new
+decoder.set_input(:a, 6)
+[[12, 1, 12], [12, 1, 6], [9, 0, 0], [0, 0, 0]].each_with_index do |values, index|
+  decoder.set_input(:sel, index)
+  decoder.propagate
+  observed = %i[y valid priority].map { |port| decoder.get_output(port) }
+  raise 'Incorrect branch result' unless observed == values
+end
+
+ram = EnabledMemory.new
+tick(ram, addr: 1, enable: 1, write: 1, data: 9)
+raise 'Read observed a pending write' unless ram.get_output(:q) == 2
+tick(ram, enable: 0, data: 7)
+tick(ram, write: 0)
+raise 'Disabled memory write changed storage' unless ram.get_output(:q) == 9
+
+mixed = SharedClock.new
+tick(mixed, addr: 1)
+raise 'Memory hid the register scheduler' unless mixed.get_output(:q) == 1 && mixed.get_output(:value) == 9
+
+state = DecodeState.new
+[1, 1, 0, 1].each do |expected|
+  tick(state, start: 1)
+  raise 'Incorrect delayed transition' unless state.get_output(:busy) == expected
+end
+state.set_input(:rst, 1)
+state.propagate
+raise 'State machine did not reset' unless state.get_output(:busy).zero?
+
+pipe = Pipeline.new
+[0, 9, 6].each_with_index do |expected, index|
+  tick(pipe, rst_n: 1, d: [9, 6, 4][index])
+  raise 'Pipeline lost pre-edge data' unless pipe.get_output(:q) == expected
+end
+pipe.set_input(:rst_n, 0)
+pipe.propagate
+raise 'Pipeline ignored asynchronous reset' unless pipe.get_output(:q).zero?
+
+abort 'Reference loaded a compiler' if defined?(RHDL::Codegen) || defined?(RHDL::Synth) || defined?(Fiddle)
+puts 'Checked late-bound case logic, enabled memory, state machines and a two-stage register pipeline.'

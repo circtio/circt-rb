@@ -20,7 +20,7 @@ module RHDL
           sources = {}
           dependencies = {}
           files.each do |path|
-            source = File.read(path)
+            source = File.read(path, encoding: 'UTF-8')
             name = source[/^[ \t]*class\s+([A-Z]\w*)\s*</, 1]
             raise ArgumentError, "Missing generated component class in #{path}" unless name
             raise ArgumentError, "Duplicate generated component #{name} in #{path}" if sources.key?(name)

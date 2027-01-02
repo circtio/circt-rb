@@ -3295,8 +3295,8 @@ module RHDL
 
           split_top_level_csv(raw).filter_map do |entry|
             token = strip_trailing_attr_dict(entry.to_s.strip)
-            m = token.match(/\A(?:in\s+)?%?([A-Za-z0-9_$.]+)\s*:\s*i(\d+)\z/)
-            if !m && directional && token.match?(/\Aout\s+%?[A-Za-z0-9_$.]+\s*:\s*i\d+\z/)
+            m = token.match(/\A(?:in\s+)?%?([A-Za-z0-9_$.]+)\s*:\s*(?:i(\d+)|!seq\.clock)\z/)
+            if !m && directional && token.match?(/\Aout\s+%?[A-Za-z0-9_$.]+\s*:\s*(?:i\d+|!seq\.clock)\z/)
               next
             end
             unless m
@@ -3310,7 +3310,7 @@ module RHDL
               next
             end
 
-            IR::Port.new(name: m[1], direction: :in, width: m[2].to_i)
+            IR::Port.new(name: m[1], direction: :in, width: m[2] ? m[2].to_i : 1)
           end
         end
 
@@ -3341,8 +3341,8 @@ module RHDL
 
           split_top_level_csv(raw).filter_map do |entry|
             token = strip_trailing_attr_dict(entry.to_s.strip)
-            m = token.match(/\A(?:out\s+)?%?([A-Za-z0-9_$.]+)\s*:\s*i(\d+)\z/)
-            if !m && directional && token.match?(/\Ain\s+%?[A-Za-z0-9_$.]+\s*:\s*i\d+\z/)
+            m = token.match(/\A(?:out\s+)?%?([A-Za-z0-9_$.]+)\s*:\s*(?:i(\d+)|!seq\.clock)\z/)
+            if !m && directional && token.match?(/\Ain\s+%?[A-Za-z0-9_$.]+\s*:\s*(?:i\d+|!seq\.clock)\z/)
               next
             end
             unless m
@@ -3356,7 +3356,7 @@ module RHDL
               next
             end
 
-            IR::Port.new(name: m[1], direction: :out, width: m[2].to_i)
+            IR::Port.new(name: m[1], direction: :out, width: m[2] ? m[2].to_i : 1)
           end
         end
 
@@ -3594,14 +3594,16 @@ module RHDL
             end
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?\s+(.+)\s*:\s*(!hw\.array<\d+xi\d+>)\z/o))
+          # CIRCT 1.162 prints reference types in brackets and omits absent
+          # initializers. Keep accepting older stored LLHD without inventing a seed.
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?(?:\s+(.+?))?\s*:\s*(?:<(!hw\.array<\d+xi\d+>)>|(!hw\.array<\d+xi\d+>))\z/o))
             signal_name = (m[2] && !m[2].empty?) ? m[2] : m[1].sub('%', '')
-            array_type = parse_array_type(m[4])
+            array_type = parse_array_type(m[4] || m[5])
             # Parse initializer for side effects/value-map seeding, but model the
             # signal as a live array-backed reference so later array_get/array_inject
             # operations can preserve memory structure instead of flattening to a
             # packed vector immediately.
-            seed = lookup_value(value_map, m[3].strip, width: array_type[:total_width])
+            seed = m[3] && lookup_value(value_map, m[3].strip, width: array_type[:total_width])
             signal_seeds[signal_name] = seed if signal_seeds && seed.is_a?(ArrayValue)
             value_map[m[1]] = ArrayForwardRef.new(
               token: m[1],
@@ -3619,12 +3621,12 @@ module RHDL
             return
           end
 
-          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?\s+(.+)\s*:\s*i(\d+)\z/o))
-            width = m[4].to_i
+          if (m = body.match(/\A(#{SSA_TOKEN_PATTERN})\s*=\s*llhd\.sig(?:\s+name\s+"([^"]+)")?(?:\s+(.+?))?\s*:\s*(?:<i(\d+)>|i(\d+))\z/o))
+            width = (m[4] || m[5]).to_i
             signal_name = (m[2] && !m[2].empty?) ? m[2] : m[1].sub('%', '')
             value_map[m[1]] = IR::Signal.new(name: signal_name, width: width)
             nets << IR::Net.new(name: signal_name, width: width) unless nets.any? { |n| n.name.to_s == signal_name.to_s }
-            seed = lookup_value(value_map, m[3].strip, width: width)
+            seed = m[3] && lookup_value(value_map, m[3].strip, width: width)
             signal_seeds[signal_name] = seed if signal_seeds && seed.is_a?(IR::Literal)
             return
           end

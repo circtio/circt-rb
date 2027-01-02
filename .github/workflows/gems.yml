@@ -17,12 +17,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-host
-          ref: abc955a7497718fa19606eb595eea71bc2c95480
+          ref: aaea254f4fb6749b97d403c187884e26dc61b257
           path: circt-host
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-runtime
+          ref: 173071bb2db074ad3d11370dc509049cd7c57894
           path: circt-runtime
           persist-credentials: false
       - name: Ensure libffi headers for Fiddle
@@ -39,3 +40,67 @@ jobs:
       - name: Build, install and test SDK gems
         working-directory: circt-rb
         run: ruby test/packages.rb
+
+  compiler-package:
+    name: Native compiler on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: circt-full-shared-linux-x64.tar.gz
+            sha256: 6be43434f1fe1ed2f4438e820e3cd636fac551df7090d90db258f0ba223d1de9
+          - os: macos-15
+            archive: circt-full-shared-macos-arm64.tar.gz
+            sha256: de13d0a16d45d5c39f4222d8db560a10c37f9ad0155f8e343ca8b60a7ce81472
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: circt-rb
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: circtio/circt-host
+          ref: aaea254f4fb6749b97d403c187884e26dc61b257
+          path: circt-host
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned shared CIRCT distribution
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/llvm/circt/releases/download/firtool-1.162.0/$ARCHIVE" -o "$RUNNER_TEMP/host.tgz"
+          echo "$SHA256  $RUNNER_TEMP/host.tgz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/tools"
+          tar -xzf "$RUNNER_TEMP/host.tgz" --strip-components=1 -C "$RUNNER_TEMP/tools"
+          bin=$(dirname "$(find "$RUNNER_TEMP/tools" -path '*/bin/circt-opt' -print -quit)")
+          "$bin/circt-opt" --version
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "CIRCT_ROOT=$(dirname "$bin")" >> "$GITHUB_ENV"
+      - name: Test the locked source build and package a local platform gem
+        working-directory: circt-rb
+        run: |
+          set -euo pipefail
+          ruby test/native_build.rb
+          bin=$(ruby -Igems/circt-support/lib -Igems/circt-core/lib -rcirct/core -e 'print CIRCT::NativeCore.bin_dir')
+          test -f "$bin/circt-worker"
+          file "$bin"/*
+          if [[ "$(uname -m)" == arm64 ]]; then
+            lipo "$bin/libcirctio.dylib" -verify_arch arm64
+            for worker in circt-worker circt-host circt-host-import; do
+              lipo "$bin/$worker" -verify_arch arm64
+            done
+          fi
+          cc -Wall -Wextra -Werror -I ../circt-host/include ../circt-host/test/session.c \
+            -L"$bin" -lcirctio -Wl,-rpath,"$bin" -o "$RUNNER_TEMP/circt-session"
+          DYLD_LIBRARY_PATH="$bin" "$RUNNER_TEMP/circt-session" "$bin" arcilator ""
+          ruby tools/package_core.rb "$bin" "$RUNNER_TEMP/pkg"
+          ruby test/prebuilt.rb "$RUNNER_TEMP"/pkg/circt-core-*.gem

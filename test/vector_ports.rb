@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# Keep this runnable with just the DSL in both Ruby and the web terminal.
-require 'circt/dsl'
+# Exercise the reference interpreter in both Ruby and the web terminal.
+require 'circt/sim/ruby'
 
 class Lanes < CIRCT::Component
   parameter :lanes, default: 2

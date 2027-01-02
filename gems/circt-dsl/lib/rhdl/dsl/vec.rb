@@ -107,31 +107,6 @@ module RHDL
           vec(name, count: count, width: width, direction: :output)
         end
       end
-
-      # Instance methods
-
-      # Setup Vec instances from class-level definitions
-      def setup_vecs_from_class_defs
-        @vecs = {}
-
-        self.class._vec_defs.each do |vd|
-          count = resolve_width(vd[:count])
-          width = resolve_width(vd[:width])
-          direction = vd[:direction]
-
-          vec_inst = RHDL::Sim::VecInstance.new(
-            vd[:name],
-            count: count,
-            width: width,
-            component: self,
-            direction: direction
-          )
-
-          @vecs[vd[:name]] = vec_inst
-          # Behavior looks up the aggregate in @vecs. Keep parameter bindings intact.
-          instance_variable_set(:"@#{vd[:name]}", vec_inst) unless self.class._parameter_defs.key?(vd[:name])
-        end
-      end
     end
   end
 end

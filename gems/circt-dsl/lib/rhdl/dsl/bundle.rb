@@ -84,26 +84,6 @@ module RHDL
           end
         end
       end
-
-      # Instance methods
-
-      # Setup Bundle instances from class-level definitions
-      def setup_bundles_from_class_defs
-        @bundles = {}
-
-        self.class._bundle_defs.each do |bd|
-          bundle_inst = RHDL::Sim::BundleInstance.new(
-            bd[:name],
-            bd[:bundle_class],
-            self,
-            flipped: bd[:flipped]
-          )
-
-          @bundles[bd[:name]] = bundle_inst
-          # Behavior looks up the aggregate in @bundles. Keep parameter bindings intact.
-          instance_variable_set(:"@#{bd[:name]}", bundle_inst) unless self.class._parameter_defs.key?(bd[:name])
-        end
-      end
     end
   end
 end

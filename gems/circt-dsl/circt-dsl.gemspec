@@ -3,5 +3,5 @@
 require_relative '../../gem_spec'
 
 CirctGem.build(__FILE__,
-               summary: 'Ruby hardware frontend and dependency-free reference interpreter',
-               dependencies: %w[circt-core])
+               summary: 'Ruby hardware declarations and elaboration for CIRCT',
+               dependencies: %w[circt-support])

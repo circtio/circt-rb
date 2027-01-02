@@ -71,7 +71,7 @@ module RHDL
       end
 
       def update_terminal_size
-        if STDOUT.respond_to?(:winsize)
+        if STDOUT.tty? && STDOUT.respond_to?(:winsize)
           rows, cols = STDOUT.winsize
           @screen_height = [rows - 2, 20].max
           @screen_width = [cols, 80].max

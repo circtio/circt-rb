@@ -3,6 +3,10 @@
 The SDK provides a Ruby hardware frontend, a typed CIRCT compiler interface,
 backend plugins and a reference simulator.
 
+The source checkout uses `0.2.0.pre.1`. Both Ruby syntaxes compile through
+the same native typed builder. [Run the Ruby interpreter](#start-with-the-ruby-interpreter)
+directly from this repository or [set up the SDK](#set-up-the-sdk) to compile designs.
+
 ## Install from RubyGems
 
 Use Ruby 3.1 or newer. The [`circt` prerelease](https://rubygems.org/gems/circt/versions/0.1.0.pre.1)
@@ -12,7 +16,7 @@ system Ruby on Debian or Ubuntu, install `build-essential`, `ruby-dev`
 and `libffi-dev`.
 
 ```sh
-gem install circt --pre
+gem install circt -v 0.1.0.pre.1
 ruby -rcirct -e 'puts CIRCT::VERSION'
 circt --help
 ```
@@ -22,18 +26,24 @@ The version check should print `0.1.0.pre.1`. If you installed the earlier
 For a Bundler project, put `gem 'circt', '0.1.0.pre.1'` in your Gemfile
 and run `bundle install`. The unrelated `rhdl` gem is unnecessary.
 
-For just the Ruby interpreter, install [`circt-dsl`](https://rubygems.org/gems/circt-dsl)
-with `gem install circt-dsl --pre`. The [board libraries](https://github.com/circtio/circt-rb-examples)
-are available separately through `gem install circt-examples --pre`.
+The published `0.1.0.pre.1` includes its interpreter in `circt-dsl`.
+The [board libraries](https://github.com/circtio/circt-rb-examples) are
+available separately through `gem install circt-examples --pre`. The rest
+of this guide covers the source checkout, where the interpreter has its own gem.
 
 ## Start with the Ruby interpreter
 
-After installing `circt` or `circt-dsl`, open `irb -rcirct/dsl`.
-Paste the following into the shell, or save it as `inverter.rb` and run
-`ruby inverter.rb`. This example needs no external CIRCT tools.
+From `circt-rb`, open IRB with only the three pure Ruby libraries.
+This works without sibling repositories, Bundler, Rust or CIRCT tools.
+
+```sh
+irb -Igems/circt-support/lib -Igems/circt-dsl/lib -Igems/circt-sim-ruby/lib -rcirct/sim/ruby
+```
+
+Paste this example into the shell, or save it as `inverter.rb`.
 
 ```ruby
-require 'circt/dsl'
+require 'circt/sim/ruby'
 
 class Inverter < CIRCT::Component
   input :a
@@ -47,14 +57,29 @@ dut.propagate
 puts dut.get_output(:y) # 1
 ```
 
-To run directly from a source checkout with RubyGems disabled, use
-these commands in the `circt-rb` directory. The first opens a shell
-and the second runs the file.
+Run the file with RubyGems disabled, or test an isolated installation.
 
 ```sh
-RHDL_MINIMAL_RUNTIME=1 irb -Igems/circt-core/lib -Igems/circt-dsl/lib -rcirct/dsl
-RHDL_MINIMAL_RUNTIME=1 ruby --disable-gems -Igems/circt-core/lib -Igems/circt-dsl/lib inverter.rb
+ruby --disable-gems -Igems/circt-support/lib -Igems/circt-dsl/lib -Igems/circt-sim-ruby/lib inverter.rb
+ruby test/reference_shell.rb
 ```
+
+To install the reference interpreter locally from this checkout, build
+the support, frontend and simulator gems in dependency order.
+
+```sh
+out="$(mktemp -d)"
+for name in circt-support circt-dsl circt-sim-ruby; do
+  (cd "gems/$name" && gem build "$name.gemspec" --output "$out/$name.gem")
+  gem install --local --no-document "$out/$name.gem"
+done
+irb -rcirct/sim/ruby
+```
+
+Existing programs can keep `require 'circt/dsl'`. Constructing a component
+with `.new` loads `circt-sim-ruby` on demand. The full `circt` gem includes
+both. `RHDL_MINIMAL_RUNTIME=1` still gives umbrella users the Ruby-only
+runtime. The standalone simulator needs no environment flag.
 
 ## Set up the SDK
 
@@ -67,15 +92,17 @@ start in `packages/circt-rb` and skip the clone commands.
 ```sh
 git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
-git -C circt-host checkout --detach 56338f1c8740533c36076aaaa07887a46ab68bad
+git -C circt-host checkout --detach aaea254f4fb6749b97d403c187884e26dc61b257
 git clone https://github.com/circtio/circt-runtime.git
+git -C circt-runtime checkout --detach 173071bb2db074ad3d11370dc509049cd7c57894
 cd circt-rb
 bundle install
 bundle exec circt --help
 ruby test/packages.rb
 ```
 
-The host revision matches CI and supplies the headers for FIRRTL metadata.
+The pinned host supplies the Rust compiler and its C API. The source gem
+includes the locked Rust sources and builds them on the first compilation.
 The Gemfile resolves every SDK gem from `gems/`. The test builds the gems
 in strict mode, verifies their installed files and runs each entry point,
 the CLI and the reference interpreter in fresh Ruby processes. Run it with
@@ -84,11 +111,27 @@ plain `ruby` after installing the bundle. It needs no CIRCT or Rust toolchain.
 ## Compile and simulate
 
 Install the shared-library distribution of
-[firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0)
-and put its `bin` on PATH. The typed host needs its C API headers and
-libraries and a C++17 compiler. On Linux, include the distribution's `lib`
-directory in `LD_LIBRARY_PATH` if your loader needs it. The full workspace
-also provides `bundle exec rake deps:circt` from its root.
+[firtool-1.162.0](https://github.com/llvm/circt/releases/tag/firtool-1.162.0)
+and put its `bin` on PATH. Set `CIRCT_ROOT` to the unpacked prefix. The full
+workspace also provides `bundle exec rake deps:circt` from its root. Install
+stable Rust and Cargo for source builds. The RTL backends also use a C++17
+compiler. On macOS 15 or later use the Apple Silicon shared archive.
+Intel Macs require an x86-64 shared build from the pinned sources.
+
+A local platform gem can bundle the library and its three worker programs.
+It still needs the pinned CIRCT installation. These commands build and
+test a package for the current machine without uploading it.
+
+```sh
+bin=$(ruby -Igems/circt-support/lib -Igems/circt-core/lib -rcirct/core -e 'print CIRCT::NativeCore.bin_dir')
+ruby tools/package_core.rb "$bin" pkg
+ruby test/prebuilt.rb pkg/circt-core-*.gem
+```
+
+Set `CIRCT_HOST_BIN` to an existing directory with all four binaries to
+use your own build. Without this override, Ruby checks a platform gem's
+manifest or caches the locked source build. The interpreter runs in IRB
+without loading the compiler library.
 
 In this checkout the Verilator backend requires
 [Verilator 5.048](https://github.com/verilator/verilator/releases/tag/v5.048).
@@ -97,8 +140,8 @@ on PATH. Leave `VERILATOR_ROOT` unset so the compiler finds its own runtime.
 The backend checks both the compiler and its headers before building or
 reusing compiled RTL. Other backends work without Verilator.
 
-For native simulation with the RubyGems release, install stable Rust and
-Cargo, then run `circt-native build rust interpreter` once. Save the following as
+For native simulation in this checkout, install stable Rust and Cargo,
+then run `bundle exec circt-native build rust interpreter` once. Save the following as
 `half_adder.rb` and run `ruby half_adder.rb` in a fresh process. In a
 Bundler project, prefix both commands with `bundle exec`. The checks
 raise an exception on a wrong sum or carry.
@@ -123,11 +166,61 @@ drives a rising edge. The [counter check](test/conformance.rb) reuses one
 set of vectors on a Ruby component and a saved, reloaded model with an
 empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
 
+## Write a typed generator
+
+Run `bundle exec irb` from this checkout to use the typed API. This
+example works without Rust, CIRCT or Scala.
+
+```ruby
+require 'circt/sim/ruby'
+
+class Adder < CIRCT::TypedRawComponent
+  parameter :bits, default: 8
+  input :a, uint(:bits)
+  input :b, uint(:bits)
+  output :sum, uint
+  output :with_carry, uint
+  behavior do
+    sum <= a + b
+    with_carry <= a.add_full(b)
+  end
+end
+
+dut = Adder.new(bits: 4)
+dut.poke(:a, 15).poke(:b, 1)
+dut.expect(:sum, 0).expect(:with_carry, 16)
+```
+
+`TypedRawComponent` declares only the requested ports. `TypedComponent`
+also adds `clock` and `reset`. The typed API follows Chisel's wrapping
+addition rule. Choose `add_full` when migrating a growing addition from
+`CIRCT::Component`. The compiler infers four and five bits respectively for
+the two outputs above. Existing generators retain their original behavior.
+
+With the compiler installed, run the same inputs through a compiled engine.
+
+```ruby
+require 'circt'
+
+CIRCT::Test.simulate_raw(Adder, parameters: {bits: 4}, backend: :verilator) do |sim|
+  sim.poke(:a, 15).poke(:b, 1)
+  sim.expect(:sum, 0).expect(:with_carry, 16)
+end
+puts Adder.to_firrtl(parameters: {bits: 4})
+```
+
+Use `circt/components` for queues, arbiters and memories. Use
+`CIRCT::Test.simulate` to reset a clocked generator before the first
+sample. See the [typed guide](https://github.com/circtio/circt-docs/blob/main/docs/public/basics/typed-generators.md)
+and [compatibility table](https://github.com/circtio/circt-docs/blob/main/docs/public/reference/chisel-compatibility.md)
+for executable examples and simulator limits.
+
 ## Inspect or supply FIRRTL
 
-In the SDK source checkout, Ruby elaboration emits the complete FIRRTL
-circuit. CIRCT lowers the circuit into verified HW, Comb and Seq MLIR.
-These APIs arrived after the published `0.1.0.pre.1` release.
+Ruby elaborates the hierarchy and passes hardware operations to the shared
+compiler. Rust emits the annotated FIRRTL circuit and a worker runs the
+CIRCT passes that produce verified HW, Comb and Seq MLIR.
+FIRRTL export and import require the compiler toolchain described above.
 
 ```ruby
 require 'circt/components'
@@ -178,17 +271,28 @@ includes `Echo.sv`, the parameter API and an in-memory FIRRTL example.
 ## Select packages
 
 `require 'circt'` loads the SDK, including the built-in simulator adapters.
-A focused require loads only its dependencies. Example machines live in
+Use `circt-dsl` alone to declare and elaborate generators. Install
+`circt-core` to compile designs. After `require 'circt/dsl'`, the first
+call to `CIRCT.compile` loads the compiler automatically. You can also
+load it explicitly with `require 'circt/core'`.
+Both `CIRCT::Component` and `CIRCT::TypedComponent` support compilation
+without installing the Ruby simulator. For reference simulation, use
+`circt-sim-ruby`. The `:ruby` backend interprets Ruby components directly.
+The `:interpreter` backend runs compiled designs in Rust.
+
+Example machines live in
 [their own gems](https://github.com/circtio/circt-rb-examples).
 
 | Gem | Require | Main interface |
 | --- | --- | --- |
 | [circt](gems/circt) | `circt` | SDK umbrella and `rhdl` compatibility |
+| [circt-support](gems/circt-support) | `circt/support` | Shared namespace, version and pure Ruby helpers |
 | [circt-core](gems/circt-core) | `circt/core` | Compiler, design, verifier and host |
 | [circt-import](gems/circt-import) | `circt/import` | Source and MLIR import reports, VHDL and mixed sources |
 | [circt-raise](gems/circt-raise) | `circt/raise` | Source reports and MLIR to editable Ruby components |
 | [circt-synth](gems/circt-synth) | `circt/synth` | Gate lowering |
-| [circt-dsl](gems/circt-dsl) | `circt/dsl` | Ruby hardware classes and pure interpreter |
+| [circt-dsl](gems/circt-dsl) | `circt/dsl` | Hardware declarations and elaboration |
+| [circt-sim-ruby](gems/circt-sim-ruby) | `circt/sim/ruby` | Standalone Ruby reference simulator |
 | [circt-components](gems/circt-components) | `circt/components` | Component library |
 | [circt-sim](gems/circt-sim) | `circt/sim` | Models, sessions, registry and native build CLI |
 | [circt-sim-rust](gems/circt-sim-rust) | `circt/sim/rust` | Interpreter, JIT and compiler |

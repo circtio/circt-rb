@@ -4,9 +4,7 @@ require_relative "codegen/source/source"
 
 # CIRCT codegen (HW/Comb/Seq MLIR + compatibility aliases)
 require_relative "codegen/circt/ir"
-require_relative "codegen/circt/mlir"
 require_relative "codegen/circt/import_result"
-require_relative "codegen/circt/import_cleanup"
 require_relative "codegen/circt/flatten"
 require_relative "codegen/circt/runtime_json"
 require_relative "codegen/circt/tooling"
@@ -116,6 +114,12 @@ module RHDL
       # A compiled translation unit already owns its top symbol and the
       # parameter bindings of every child. Export it without re-elaborating.
       def compiled_design(component, top_name)
+        if defined?(::CIRCT::TypedRawComponent)
+          if component.is_a?(Class) && component <= ::CIRCT::TypedRawComponent
+            return component.to_circt_design(top_name: top_name)
+          end
+          return CIRCT::Design.from_instance(component, top_name: top_name) if component.is_a?(::CIRCT::TypedRawComponent)
+        end
         if defined?(RHDL::Sim::Component) && component.is_a?(RHDL::Sim::Component)
           return CIRCT::Design.from_instance(component, top_name: top_name)
         end
@@ -138,7 +142,7 @@ module RHDL
         elsif component.respond_to?(:to_ir)
           component.to_ir(top_name: top_name)
         elsif component.respond_to?(:to_circt_nodes)
-          CIRCT::MLIR.generate(component.to_circt_nodes(top_name: top_name))
+          CIRCT::Design.from_nodes(component.to_circt_nodes(top_name: top_name), top: top_name).mlir
         else
           raise ArgumentError, "Component #{component.inspect} does not support CIRCT MLIR generation"
         end

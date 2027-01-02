@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'digest/sha2'
 require 'open3'
 
 module RHDL
@@ -9,16 +8,11 @@ module RHDL
       class InvalidModule < ArgumentError; end
       class FrontendError < ArgumentError; end
 
-      # Retain bounded, immutable verification results. The executable identity
-      # is checked even on a cache hit and failed compilations are never cached.
+      # The native core owns verified bytecode, fingerprints and their
+      # bounded cache. Standalone tool discovery also works before it is built.
       module Verifier
-        RELEASE = 'firtool-1.143.0'
+        RELEASE = 'firtool-1.162.0'
         Verified = Struct.new(:fingerprint, :bytecode)
-        LIMIT = 128
-        MAX_BYTES = 16 * 1024 * 1024
-        @bytes = 0
-        FLAGS = %w[--mlir-disable-threading --emit-bytecode].freeze
-        @verified = {}
         @checked = {}
         @lock = Mutex.new
 
@@ -43,36 +37,15 @@ module RHDL
         end
 
         def compile(mlir)
-          path, identity = executable
-          key = [identity, FLAGS, Digest::SHA256.hexdigest(mlir)]
-          @lock.synchronize do
-            previous = @verified.delete(key)
-            return @verified[key] = previous if previous
-
-            check_version!(path, identity)
+          require_relative 'native_core'
+          result = NativeCore.call('verified', mlir, error: InvalidModule, check: :mlir)
+          digest = result.byteslice(0, 64)
+          code = result.byteslice(64..)
+          unless digest.match?(/\A[0-9a-f]{64}\z/) && code&.start_with?("ML\xefR".b)
+            raise InvalidModule, 'Malformed native verification result'
           end
 
-          bytecode, error, status = Open3.capture3(path, *FLAGS, stdin_data: mlir, binmode: true)
-          unless status.success? && bytecode.start_with?("ML\xefR".b)
-            raise InvalidModule, "CIRCT verification failed (#{RELEASE})\n#{error}"
-          end
-
-          # Preserve SSA names and provenance in the key even where CIRCT can
-          # discard them during serialization.
-          fingerprint = Digest::SHA256.new.update(RELEASE).update(key.last).update(bytecode).hexdigest.freeze
-          bytecode = mlir.b if mlir.b.start_with?("ML\xefR".b)
-          unit = Verified.new(fingerprint, bytecode.freeze).freeze
-          return unit if bytecode.bytesize > MAX_BYTES
-
-          @lock.synchronize do
-            return @verified[key] if @verified.key?(key)
-
-            while @verified.size >= LIMIT || @bytes + bytecode.bytesize > MAX_BYTES
-              @bytes -= @verified.shift.last.bytecode.bytesize
-            end
-            @bytes += bytecode.bytesize
-            @verified[key] = unit
-          end
+          Verified.new(digest.freeze, code.freeze).freeze
         end
 
         def executable(tool = 'circt-opt')
