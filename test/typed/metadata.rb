@@ -80,8 +80,12 @@ if ENV.fetch('BACKENDS', 'ruby').split(',').any? { |name| name != 'ruby' }
   om = MetadataBench.export(:object_model)
   %w[4128 1032 ram-A].each { |value| raise om unless om.include?(value) }
   raise om unless om.include?('om.elaborated_object @Bank') && om.include?('om.elaborated_object @Device')
-  paths = MultiBank.export(:object_model).lines.grep(/om\.frozenpath_create/)
-  %w[MetadataBench MetadataBench_1].each do |name|
+  definition = MultiBank.elaborate
+  graph = definition.native_graph
+  banks = graph.fetch(:modules).map { |mod| mod.fetch(:name) } - [graph.fetch(:top)]
+  raise 'Expected two specialized banks' unless banks.uniq.size == 2
+  paths = definition.export(:object_model).fetch('text').lines.grep(/om\.frozenpath_create/)
+  banks.each do |name|
     raise paths.inspect unless paths.any? { |p| p.include?("#{name}>source") }
   end
   model = sram.export(:object_model, parameters: config)
