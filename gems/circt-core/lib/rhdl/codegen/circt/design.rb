@@ -106,6 +106,14 @@ module RHDL
             interfaces[symbol] ||= imported_interface(dependency)
           end
           wrapper = component.elaborate(top_name: top_name, bindings: children, **parameters)
+          # Only the wrapper body is sent to the linker. Never let a local
+          # child silently resolve to an unrelated imported module by name.
+          wrapper.children.each do |id, child|
+            name = wrapper.items.fetch(id).fetch(:name)
+            next if children[name].equal?(child)
+
+            raise ArgumentError, "Unbound wrapper instance #{name}. Bind it to an imported module."
+          end
           graph = wrapper.native_graph
           instances = graph.fetch(:modules).last.fetch(:items).select { |i| i[:op] == :instance }
           unless instances.any? { |inst| inst[:module] == self.top_name }
