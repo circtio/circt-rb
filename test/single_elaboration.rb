@@ -256,7 +256,32 @@ module SingleElaboration
     raise 'Generated clock order' unless dut.state_registers.keys == %i[relay next_clock q]
   end
 
+  def scoped_names
+    pins = [:hash, :extend, :initialize, :class, :pending?, :'data-from-x']
+    seen = []
+    dut = Class.new(CIRCT::Component) do
+      input :clk
+      input :slow
+      output :q, width: 9
+      wire :stage, width: 9
+      pins.each { |key| input key, width: 9 }
+      sequential clock: :clk do
+        pins.each { |key| seen << __send__(key) }
+        local(:stage, public_send('data-from-x'), width: 9)
+        q <= stage
+      end
+      sequential clock: :slow do
+        seen << stage
+        stage <= q
+      end
+    end.elaborate
+    raise 'Named pins were shadowed' unless seen.zip([*pins, :stage]).all? { |signal, key| signal.equal?(dut[key]) }
+    driver = dut.drivers.fetch(dut.state_registers.fetch(:q).id).first[2]
+    raise 'Local did not shadow wire' unless dut.items.fetch(driver)[:arg] == dut[:'data-from-x'].id
+  end
+
   def check
+    scoped_names
     derived_edges
     state
     choices

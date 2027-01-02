@@ -97,6 +97,7 @@ module CIRCT
         instance_exec(&block)
       ensure
         @in_hardware_block = false
+        @local_names = nil
       end
 
       def param(key) = @params.fetch(key.to_sym)
@@ -111,6 +112,7 @@ module CIRCT
       end
       def [](name)
         key = name.to_sym
+        return @local_names[key] if @local_names&.key?(key)
         return @names[key] if @names.key?(key)
         root, *path = @pin_aliases.fetch(key) { raise Error, "Unknown signal #{name}" }
         @names[key] = path.reduce(@names.fetch(root), :[])
@@ -151,7 +153,10 @@ module CIRCT
         value = Value.new(self, id, direction: direction, root: root, path: path)
         if item[:name] && !%i[field prim intrinsic].include?(item[:op])
           key = item[:name].to_sym
-          raise Error, "Invalid name #{key}" unless key.to_s.match?(/\A[a-zA-Z_]\w*\z/)
+          unless key.to_s.match?(/\A[a-zA-Z_][\w$]*\z/) ||
+                 (%i[input output].include?(item[:op]) && key.to_s.match?(/\A[a-zA-Z_][\w$-]*[?!]?\z/))
+            raise Error, "Invalid name #{key} at #{loc.join(':')}"
+          end
           raise Error, "Duplicate name #{key}" if @names.key?(key)
           raise Error, "Duplicate flattened port #{key} at #{loc.join(':')}" if @pin_aliases.key?(key)
           @names[key] = value
@@ -159,7 +164,7 @@ module CIRCT
           # Only the bare name inside generator code denotes the signal.
           if !%i[clock reset].include?(key) && (Definition.method_defined?(key) || Definition.private_method_defined?(key))
             define_singleton_method(key) do |*args, **options, &block|
-              return @names.fetch(key) if @in_hardware_block && args.empty? && options.empty? && !block
+              return self[key] if @in_hardware_block && args.empty? && options.empty? && !block
               super(*args, **options, &block)
             end
           end
@@ -338,7 +343,15 @@ module CIRCT
       def local(name, value, width: nil)
         value = value.is_a?(Value) ? source_value(value) : lit(value, width: width || (@sequential ? 8 : nil))
         value = value.resize(width) if width
-        add(value.type, op: :node, arg: value.id, name: name.to_sym)
+        key = name.to_sym
+        if @names.key?(key)
+          # A local can temporarily shadow a wire in one block. The
+          # underlying declaration remains the destination in other blocks.
+          @local_names ||= {}
+          @local_names[key] = add(value.type, op: :node, arg: value.id, name: unique(key))
+        else
+          add(value.type, op: :node, arg: value.id, name: key)
+        end
       end
 
       def select_member(value, key)
