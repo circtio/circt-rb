@@ -43,13 +43,14 @@ commands from `circt-rb`.
 
 ```sh
 cargo build --release --locked --lib --manifest-path gems/circt-graph-interpreter/ext/graph/Cargo.toml --target-dir pkg/graph
-export CIRCT_GRAPH_LIBRARY="$PWD/pkg/graph/release/libcirct_graph_interpreter.so"
 irb -Igems/circt-support/lib -Igems/circt-dsl/lib -Igems/circt-sim-ruby/lib -Igems/circt-graph-interpreter/lib -rcirct/graph_interpreter
 ```
 
-On macOS select `libcirct_graph_interpreter.dylib`. Installed source gems
-build this library during installation, or copy the prebuilt library selected
-by `CIRCT_GRAPH_LIBRARY`. They work without Cargo or a compiler at runtime.
+The source checkout finds the library in `pkg/graph/release` automatically.
+Installed gems use their own extension or bundled library. Set
+`CIRCT_GRAPH_LIBRARY` to override either with an explicit library path.
+The source gem builds the library at installation time or copies that
+override. Running it needs no Cargo or compiler.
 
 ```ruby
 class Counter < CIRCT::Component
@@ -215,9 +216,10 @@ end
 
 A session opened with a block closes on return or error. For clocked
 circuits use `sim.step(:clk)` or pass `commit: true` on a test vector that
-drives a rising edge. The [counter check](test/conformance.rb) reuses one
-set of vectors on a Ruby component and a saved, reloaded model with an
-empty PATH. Use `CIRCT::Codegen.verilog(design)` to export a verified design.
+drives a rising edge. The [counter check](test/conformance.rb) compares
+the same vectors on the pure Ruby and Rust graph interpreters, then
+replays them on a saved and reloaded Rust model with an empty PATH.
+Use `CIRCT::Codegen.verilog(design)` to export a verified design.
 
 ## Write a typed generator
 

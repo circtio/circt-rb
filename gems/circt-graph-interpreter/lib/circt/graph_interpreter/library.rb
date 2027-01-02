@@ -23,7 +23,13 @@ module CIRCT
                    else 'libcirct_graph_interpreter.so'
                    end
         gem = Gem.loaded_specs['circt-graph-interpreter'] if defined?(Gem)
-        dirs = [gem&.extension_dir, File.expand_path('../..', __dir__)].compact
+        lib = File.expand_path('../..', __dir__)
+        dirs = [gem&.extension_dir, lib].compact
+        # Only source checkouts link their crate to the sibling runtime.
+        # An installed gem must never load a library from a parent project.
+        if File.symlink?(File.expand_path('../ext/graph/src', lib))
+          dirs << File.expand_path('../../../pkg/graph/release', lib)
+        end
         dirs.map { |dir| File.join(dir, filename) }.find { |file| File.file?(file) } ||
           raise(Error, 'Missing graph interpreter. Install circt-graph-interpreter or set CIRCT_GRAPH_LIBRARY.')
       end
