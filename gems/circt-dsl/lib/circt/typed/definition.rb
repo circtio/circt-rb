@@ -33,7 +33,8 @@ module CIRCT
         signature = [klass, @params]
         raise Error, "Recursive instantiation of #{name}" if ancestors.include?(signature)
         @ancestors = ancestors + [signature]
-        @loc = klass.blocks.first&.source_location || klass.declarations.first&.loc
+        @loc = klass.blocks.first&.source_location || klass._sequential_blocks.first&.block&.source_location ||
+               klass.declarations.first&.loc
         if klass.clocked?
           declare(:input, :clock, clock_type, loc: @loc)
           declare(:input, :reset, klass.reset_kind || (ancestors.empty? ? bool : reset_type), loc: @loc)
@@ -42,8 +43,11 @@ module CIRCT
           type = decl.resolve(context)
           # Generated modules can redeclare a scalar pin. The first binding
           # determines that pin's type throughout the entire definition.
-          if %i[input output].include?(decl.kind) && (pin = @ports[decl.name])
-            next if !type.aggregate? && !pin.type.aggregate? && @items[pin.id][:op] == decl.kind
+          if %i[input output wire].include?(decl.kind) && (pin = @names[decl.name])
+            if !type.aggregate? && !pin.type.aggregate? && @items[pin.id][:op] == decl.kind
+              next if decl.kind != :wire || (pin.type.compatible?(type) && pin.type.width == type.width)
+            end
+            raise Error, "Duplicate name #{decl.name} at #{decl.loc.join(':')}"
           end
           declare(decl.kind, decl.name, type, **decl.options, loc: decl.loc, resolved: true)
           default = decl.options[:default]
@@ -51,13 +55,25 @@ module CIRCT
             @port_defaults[decl.name] = context.default(default, type.width)
           end
         end
+        declaration_count = @items.size
         declare_storage
         declare_instances
         @ordered_limit = @items.length
-        @ordered, @positions = {}, {}
+        declare_state if klass.sequential_defined?
+        @ordered, @positions, @unwritten_reads = {}, {}, {}
         klass.blocks.each { |block| evaluate_block(&block) }
-        @ordered = @positions = nil
+        @ordered = @positions = @unwritten_reads = nil
+        finish_latches
         connect_storage
+        # Existing class-level unsigned pins and wires are tied low when
+        # omitted entirely. A partial assignment must still cover all paths.
+        unless klass.external? || klass.simulation_only?
+          declaration_count.times do |id|
+            next unless %i[wire output].include?(@items[id][:op]) && !@drivers.key?(id)
+            next unless @types[id].kind == :uint && @types[id].width
+            at_source(@items[id][:loc]) { connect(@values[id], 0) }
+          end
+        end
         raise Error, "Unknown instance bindings #{@bound_instances.keys}" unless @bound_instances.empty?
         infer_widths
         klass.interface&.validate!(self)
@@ -80,6 +96,9 @@ module CIRCT
 
       def param(key) = @params.fetch(key.to_sym)
       def port_width(key) = self[key].width
+      def reduce_or(value) = coerce_value(value).reduce_or
+      def reduce_and(value) = coerce_value(value).reduce_and
+      def reduce_xor(value) = coerce_value(value).reduce_xor
       def input_val(key) = self[key]
       def output_set(key, value) = connect(self[key], value)
       def each_bit(value)

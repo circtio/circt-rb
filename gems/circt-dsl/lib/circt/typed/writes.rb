@@ -22,7 +22,10 @@ module CIRCT
           return selected_lane(value)
         end
         key = destination(value)
-        visible_write(key, value) || value
+        visible_write(key, value) || begin
+          @unwritten_reads[key] = true
+          value
+        end
       end
 
       def store_assignment(dst, src, loc)
@@ -32,9 +35,22 @@ module CIRCT
           @capture[key] = [dst, fit_write(dst, src), loc]
           return
         end
+        if @sequential && dst.root < @ordered_limit && %i[wire output].include?(@items[dst.root][:op])
+          return clocked_write(dst, src, loc)
+        end
+        # A clocked output is already driven by its state. The common
+        # self-alias in a behavior block must not replace that driver.
+        if @ordered && dst.equal?(src) && @state_registers.key?(@items[dst.root][:name])
+          return
+        end
         if @ordered && dst.root < @ordered_limit
           if @current.equal?(@body) && @branches.empty? && %i[wire output].include?(@items[dst.root][:op])
-            @ordered[key] = src
+            if @unwritten_reads.key?(key) && holding?(dst, src)
+              @latches[@items[dst.root][:name]] = dst
+              @ordered.delete(key)
+            else
+              @ordered[key] = src
+            end
             if (prior = @positions[key])
               statement_index, driver_index = prior
               @current[statement_index] = statement

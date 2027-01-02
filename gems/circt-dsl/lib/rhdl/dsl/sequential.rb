@@ -13,7 +13,9 @@ module RHDL
       SequentialBlock = Struct.new(:clock, :reset, :reset_kind, :reset_active_low, :reset_values, :initial_values, :block)
 
       class_methods do
-        def _sequential_blocks = (@_sequential_blocks ||= inherited_list(:_sequential_blocks, []))
+        def _sequential_blocks
+          @_sequential_blocks || (superclass.respond_to?(:_sequential_blocks) ? superclass._sequential_blocks : [])
+        end
         def sequential_defined? = !_sequential_blocks.empty?
 
         def sequential(clock:, reset: nil, reset_kind: :async, reset_values: {}, initial_values: {},
@@ -22,7 +24,7 @@ module RHDL
           raise ArgumentError, 'Expected a clocked hardware generation block' unless block
 
           reset_active_low = Sequential.active_low_reset_name?(reset) if reset_active_low.nil?
-          _sequential_blocks << SequentialBlock.new(
+          (@_sequential_blocks ||= []) << SequentialBlock.new(
             clock, reset, reset_kind, reset_active_low,
             reset_values.transform_keys(&:to_sym), initial_values.transform_keys(&:to_sym), block
           ).freeze

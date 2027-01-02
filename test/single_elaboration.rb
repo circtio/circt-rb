@@ -109,12 +109,13 @@ module SingleElaboration
     wrapper = Class.new(CIRCT::Component) do
       input :clk
       output :q
-      instance :imported, cell
+      instance :imported, cell, bits: 8
       port :clk => [:imported, :clk]
       port [:imported, :q] => :q
     end
     bound = wrapper.elaborate(bindings: {imported: stub})
     raise 'Lost external binding' unless bound.children.values == [stub]
+    raise 'Missing parameter assertion' unless bound.items[bound.children.keys.first][:parameters] == {'bits' => '8'}
     raise 'Missing clock cast' unless bound.items.any? { |e| e[:name] == :asClock }
     reject(/instance|binding/i) { board.elaborate(bindings: {missing: stub}) }
   end
@@ -203,7 +204,33 @@ module SingleElaboration
     end
   end
 
+  def state
+    dut = Class.new(CIRCT::SequentialComponent) do
+      parameter :initial, default: 5
+      input :clk
+      input :clr_n
+      input :enable
+      input :d, width: 8
+      output :q, width: 8
+      output :r, width: 8
+      output :held, width: 8
+      sequential clock: :clk, reset: :clr_n, reset_values: {q: :initial}, initial_values: {q: 2} do
+        q <= mux(enable, d, q)
+        r <= q
+      end
+      behavior { held <= mux(enable, d, held) }
+    end.elaborate(initial: 7)
+    raise 'Lost register targets' unless dut.state_registers.keys == %i[q r]
+    q = dut.items.fetch(dut.state_registers[:q].id)
+    raise 'Lost independent initialization' unless q[:preset] == ['2'] && dut.items[q[:init]][:value] == '7'
+    raise 'Reset type' unless dut.types[q[:reset]].kind == :async_reset
+    raise 'Lost latch' unless dut.latches.keys == [:held]
+    raise 'Missing latch annotation' unless dut.module_options[:annotations].include?(kind: :latch, signal: :held)
+    raise 'Wrong clock type' unless dut.types[q[:clock]].kind == :clock
+  end
+
   def check
+    state
     choices
     arithmetic
     hierarchy

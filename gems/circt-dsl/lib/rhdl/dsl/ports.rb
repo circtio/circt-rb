@@ -120,7 +120,16 @@ module RHDL
           parameters[key.to_sym] = default
         end
 
-        def bind(parameters, &lookup) = CIRCT::Typed::Bindings.new(self.parameters, parameters, &lookup)
+        def bind(given, &lookup)
+          known = parameters
+          unless (given.keys - known.keys).empty?
+            # An explicit initializer may accept host-only configuration.
+            # A catch-all **kwargs must not suppress parameter diagnostics.
+            named = instance_method(:initialize).parameters.filter_map { |kind, key| key if %i[key keyreq].include?(kind) }
+            known = known.merge(given.slice(*named))
+          end
+          CIRCT::Typed::Bindings.new(known, given, &lookup)
+        end
 
         def resolve_child_parameters(instance, parent)
           instance.fetch(:parameters, {}).transform_values do |value|

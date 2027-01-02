@@ -6,7 +6,7 @@ module RHDL
       extend RHDL::Support::Concern
 
       class_methods do
-        def blocks = (@blocks ||= inherited_list(:blocks, []))
+        def blocks = @blocks || (superclass.respond_to?(:blocks) ? superclass.blocks : [])
         def behavior_defined? = !blocks.empty?
 
         def external_state? = @external_state || (superclass.respond_to?(:external_state?) && superclass.external_state?)
@@ -14,7 +14,7 @@ module RHDL
         def behavior(external_state: false, &block)
           raise CIRCT::Typed::Error, 'Expected a hardware generation block' unless block
           @external_state = true if external_state
-          blocks << block
+          (@blocks ||= []) << block
         end
 
         # A component can override the arithmetic policy for its whole family.

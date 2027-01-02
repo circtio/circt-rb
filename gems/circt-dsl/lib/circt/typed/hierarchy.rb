@@ -25,7 +25,14 @@ module CIRCT
 
         # A child's inputs are sinks when viewed through its instance.
         fields = child.ports.transform_values { |v| v.direction == :source ? v.type.flipped : v.type }
-        inst = add(bundle(**fields), name: name.to_sym, op: :instance, module: child.name)
+        item = {name: name.to_sym, op: :instance, module: child.name}
+        if bound && !params.empty?
+          item[:parameters] = params.to_h do |key, value|
+            raise Error, "Expected integer binding for #{name}.#{key}" unless value.is_a?(Integer)
+            [key.to_s, value.to_s]
+          end
+        end
+        inst = add(bundle(**fields), **item)
         @children[inst.id] = child
         if !bound && generator.clocked?
           connect(inst[:clock], clock)
