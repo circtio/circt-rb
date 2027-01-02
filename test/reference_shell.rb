@@ -14,12 +14,13 @@ declarations = <<~'RUBY'
     output :y
     behavior { y <= ~a }
   end
-  class Accumulator < CIRCT::TypedComponent
+  class Accumulator < CIRCT::Component
+    clocked!
     input :data, uint(8)
     output :q, uint
     behavior do
       state = reg(:acc, uint(8), init: 0)
-      state <= state + data
+      state <= state.add_wrap(data)
       q <= state
     end
   end

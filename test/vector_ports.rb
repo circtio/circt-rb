@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Exercise the reference interpreter in both Ruby and the web terminal.
+# Validate the standalone CRuby interpreter without compiler dependencies.
 require 'circt/sim/ruby'
 
 class Lanes < CIRCT::Component
@@ -8,6 +8,9 @@ class Lanes < CIRCT::Component
   input :valid
   input_vec :channel, count: 2
   output_vec :data, count: :lanes
+  behavior do
+    lanes.times { |i| self[:"data_#{i}"] <= valid & self[:"channel_#{i % 2}"] }
+  end
 end
 
 [1, 3, 2].each do |count|

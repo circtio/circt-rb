@@ -5,16 +5,25 @@ module CIRCT
     # One frame per hardware instance, even when instances share a generated
     # definition. A sample reads only the old state of the whole hierarchy.
     class Frame
-      attr_reader :definition, :inputs, :path
+      attr_reader :definition, :inputs, :path, :children, :banks, :revision
 
       def initialize(definition, parent = nil, instance = nil)
         @definition, @parent, @instance = definition, parent, instance
         @inputs, @state, @levels = {}, {}, {}
+        @revision = parent ? parent.revision : [0]
+        @memo, @busy = {}, {}
+        @latches = definition.latches.values.to_h { |value| [value.id, 0] }
         @path = parent ? "#{parent.path}#{parent.definition.items[instance][:name]}." : ''
         @children = definition.children.to_h { |id, child| [id, Frame.new(child, self, id)] }
         @registers = definition.items.each_index.select { |i| item(i)[:op] == :reg }
         @writes = definition.items.select { |e| e[:op] == :write }
         @reads = definition.items.each_index.select { |i| item(i)[:op] == :read && item(item(i)[:memory])[:sync] }
+        # The two-state Ruby shell starts classic registers at their
+        # declared reset value. An explicit hardware preset wins below.
+        definition.state_registers.each_value do |reg|
+          init = item(reg.id)[:init]
+          @state[[reg.id]] = init ? read(init) : 0
+        end
         @registers.each do |id|
           values = item(id)[:preset]
           next unless values
@@ -23,34 +32,91 @@ module CIRCT
           end
         end
         @banks = {}
+        declared = definition.storage_ids.values
         definition.items.each_with_index do |op, id|
-          next unless op[:op] == :memory && op[:initial]
-          op[:initial].each_with_index { |value, address| @banks[[id, address]] = Integer(value, 10) }
+          next unless op[:op] == :memory
+          # An unwritten typed memory is unknown. A class-declared RAM has
+          # zero-filled storage for direct host access in the Ruby shell.
+          @banks[id] = if op[:initial]
+                         op[:initial].map { |value| Integer(value, 10) }
+                       elsif declared.include?(id)
+                         Array.new(op[:depth], 0)
+                       else
+                         {}
+                       end
         end
+      end
+
+      # A generated clock may be high before the first testbench action.
+      # Capture its resting level only after all children and pins exist.
+      def initialize_clocks
+        @children.each_value(&:initialize_clocks)
+        clocks = (@registers + @reads).map { |id| item(id)[:clock] }
+        clocks.concat(@writes.map { |port| port[:clock] })
+        clocks.concat(@definition.checks.map { |event| event[:clock] })
+        clocks.compact.uniq.each { |clk| @levels[clk] = read(clk) || 0 }
+      end
+
+      attr_writer :component
+
+      def clear
+        @revision[0] += 1
+      end
+
+      def register(name)
+        @state.fetch([definition.state_registers.fetch(name).id])
+      end
+
+      def set_register(name, value)
+        reg = definition.state_registers.fetch(name)
+        @state[[reg.id]] = reg.type.cast(value)
         clear
       end
 
-      def clear
-        @memo, @busy = {}, {}
-        @children.each_value(&:clear)
+      def storage_snapshot
+        memories = {}
+        definition.storage_ids.each_value do |id|
+          words = @banks.fetch(id)
+          initial = item(id)[:initial]
+          next if !initial && words.all?(&:zero?)
+          image = words.map { |word| type(id).cast(word).to_s }
+          memories[id] = image unless image == initial
+        end
+        children = @children.transform_values(&:storage_snapshot).compact
+        {memories: memories, children: children} unless memories.empty? && children.empty?
       end
 
       def item(id) = @definition.items.fetch(id)
       def type(id) = @definition.types.fetch(id)
 
       def read(id, path = [])
-        key = [id, *path]
+        if @seen != @revision[0]
+          @seen = @revision[0]
+          @memo.clear
+        end
+        key = path.empty? ? id : [id, *path]
         return @memo[key] if @memo.key?(key)
-        raise Error, "Combinational loop at #{@definition.name}.#{item(id)[:name]} #{path}" if @busy[key]
+        if @busy[key]
+          return @latches.fetch(id) if @latches.key?(id)
+          raise Error, "Combinational loop at #{@definition.name}.#{item(id)[:name]} #{path}"
+        end
         @busy[key] = true
-        value = evaluate(id, path)
-        @busy.delete(key)
-        @memo[key] = type(id)[*path].cast(value)
+        begin
+          value = evaluate(id, path)
+          ty = path.empty? ? type(id) : type(id)[*path]
+          value = ty.cast(value)
+          @latches[id] = value if @latches.key?(id)
+          @memo[key] = value
+        ensure
+          @busy.delete(key)
+        end
       end
 
       def evaluate(id, path)
         expr = item(id)
         case expr[:op]
+        when :callback
+          @component.instance_exec(&@definition.callbacks.fetch(id)) ? 1 : 0
         when :literal then Integer(expr[:value])
         when :field then read(expr[:arg], [expr[:name], *path])
         when :at then read(expr[:arg], [expr[:index], *path])
@@ -70,7 +136,9 @@ module CIRCT
         when :wire then driver(id, path)
         when :read
           return @state[id] if item(expr[:memory])[:sync]
-          @banks[[expr[:memory], read(expr[:addr])]] if read(expr[:enable]) == 1
+          return unless read(expr[:enable]) == 1
+          address = read(expr[:addr])
+          @banks.fetch(expr[:memory])[address] if address
         when :reg
           if async?(expr[:reset]) && read(expr[:reset]) == 1
             read(expr[:init], path)
@@ -148,6 +216,7 @@ module CIRCT
         when :shl then a << n
         when :shr then a >> n
         when :dshl then a << b
+        when :dshlw then b >= type(left).width ? 0 : a << b
         when :dshr then a >> [b, type(left).width].min
         when :bits then a >> low
         when :head then a >> (type(left).width - n)
@@ -185,7 +254,7 @@ module CIRCT
           next_state[id] = if read(port[:enable]) != 1
                              nil
                            elsif !writes.key?(key) || item(mem)[:read_under_write] == :old
-                             @banks[key]
+                             @banks.fetch(mem)[key.last] if key.last
                            elsif item(mem)[:read_under_write] == :new
                              writes[key]
                            end
@@ -194,6 +263,7 @@ module CIRCT
       end
 
       def sample(commit, changes, events)
+        @latches.each_key { |id| read(id) }
         @children.each_value { |child| child.sample(commit, changes, events) }
         next_state = {}
         clocks = {}
@@ -219,54 +289,11 @@ module CIRCT
         end
         writes = sample_ports(commit, clocks, next_state) unless @writes.empty? && @reads.empty?
         changes << lambda do
-          @banks.merge!(writes) if writes
+          writes&.each { |(bank, address), value| @banks.fetch(bank)[address] = value }
           @state.merge!(next_state)
           clocks.each { |clk, value| @levels[clk] = value if commit || value == 0 }
         end
       end
-    end
-  end
-
-  class TypedRawComponent
-    attr_reader :definition, :cycle, :name
-
-    def initialize(name = nil, choices: {}, layers: nil, **parameters)
-      definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
-      initialize_definition(name || definition.name, definition)
-    end
-
-    def initialize_definition(name, definition)
-      @name, @definition = name, definition
-      @definition.require_simulation!(:ruby)
-      @frame = Typed::Frame.new(@definition)
-      @cycle = 0
-    end
-
-    private :initialize_definition
-
-    def backend = :ruby
-
-    def write_leaf(port, path, value)
-      @frame.inputs[[port.id, *path]] = value
-      @frame.clear
-    end
-
-    def read_leaf(port, path) = @frame.read(port.id, path)
-
-    def evaluate = sample(false)
-    def commit = sample(true)
-    def propagate = sample(true)
-
-    def sample(commit)
-      check_deadline if commit
-      changes, events = [], []
-      @frame.sample(commit, changes, events)
-      changes.each(&:call)
-      @frame.clear
-      @cycle += 1 if commit
-      @waves&.capture(self)
-      process_events(events)
-      self
     end
   end
 end

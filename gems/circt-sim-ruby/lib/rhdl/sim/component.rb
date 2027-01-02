@@ -1,281 +1,161 @@
 # frozen_string_literal: true
 
-module RHDL
-  module Sim
-    class Component
-      attr_reader :name, :inputs, :outputs, :internal_signals
+module CIRCT
+  # Wires expose the hardware to host code, debuggers and event-driven
+  # testbenches. The sole evaluator of declared hardware is Typed::Frame.
+  class Component
+    attr_reader :name, :definition, :cycle, :inputs, :outputs, :internal_signals, :subcomponents
 
-      class << self
-        # Sequential blocks can use Component's built-in behavior DSL
-        # without explicitly mixing in DSL::Behavior.
-        def execute_behavior_for_simulation(component)
-          return unless _behavior_block
+    def self.connect(source, dest)
+      source.on_change { |value| dest.set(value) }
+      dest.set(source.value)
+      dest.driver = source
+      source.add_sink(dest)
+    end
 
-          context = component.simulation_context_for(BehaviorContext) { BehaviorContext.new(component) }
-          context.evaluate(&_behavior_block.block)
-        end
+    def initialize(name = nil, choices: {}, layers: nil, **parameters)
+      definition = self.class.elaborate(choices: choices, layers: layers, **parameters)
+      initialize_definition(name || definition.name, definition)
+    end
 
-        # Connect an output of one component to an input of another
-        def connect(source_wire, dest_wire)
-          source_wire.on_change { |val| dest_wire.set(val) }
-          dest_wire.set(source_wire.value)
-          dest_wire.driver = source_wire
-          source_wire.add_sink(dest_wire)
-        end
-      end
-
-      def initialize(name = nil, **kwargs)
-        @name = name || self.class.name.split('::').last.downcase
-        @inputs = {}
-        @outputs = {}
-        @internal_signals = {}
-        @subcomponents = {}
-        @propagation_delay = 0
-        @local_dependency_graph = nil
-        setup_parameters(kwargs)
-        setup_ports_from_class_defs
-        setup_ports
-        setup_vecs_from_class_defs
-        setup_bundles_from_class_defs
-        # The hierarchy can settle without a clock edge. Publish explicit
-        # power-on values before child inputs or memory ports can sample them.
-        if self.class.respond_to?(:_initial_values)
-          self.class._initial_values.each { |signal, value| out_set(signal, value) }
-        end
-        setup_structure_instances
-      end
-
-      # Override in subclasses to define ports
-      def setup_ports
-      end
-
-      # Build dependency graph for sub-components
-      def setup_local_dependency_graph
-        return if @subcomponents.empty?
-
-        @local_dependency_graph = DependencyGraph.new
-
-        # Register all sub-components
-        @subcomponents.each_value do |component|
-          @local_dependency_graph.register(component)
-        end
-
-        # Build the graph
-        @local_dependency_graph.build
-
-        # Direct instance-to-instance connections can change without touching
-        # a parent wire. Track them too when testing for a stable hierarchy.
-        @sibling_wires = self.class._connection_defs.filter_map do |connection|
-          resolve_wire(connection[:source]) if connection[:source].is_a?(Array) && connection[:dest].is_a?(Array)
-        end.uniq
-      end
-
-      def input(name, width: 1)
-        wire = Wire.new("#{@name}.#{name}", width: width)
-        @inputs[name] = wire
-        wire.on_change do |_|
-          next if self.class.respond_to?(:sequential_defined?) && self.class.sequential_defined?
-          next if respond_to?(:memory_clocks) && !memory_clocks.empty?
-          next if @subcomponents && !@subcomponents.empty?
-
-          propagate
-        end
-        wire
-      end
-
-      def output(name, width: 1)
-        wire = Wire.new("#{@name}.#{name}", width: width)
-        @outputs[name] = wire
-        wire
-      end
-
-      def signal(name, width: 1)
-        wire = Wire.new("#{@name}.#{name}", width: width)
-        @internal_signals[name] = wire
-        wire
-      end
-
-      def add_subcomponent(name, component)
-        @subcomponents[name] = component
-        component
-      end
-
-      # Main simulation method - compute outputs from inputs
-      # Override in subclasses, or use a behavior block
-      def propagate
-        # If we have sub-components, propagate them using two-phase semantics
-        if @local_dependency_graph && !@subcomponents.empty?
-          propagate_subcomponents
-        elsif self.class.behavior_defined?
-          # No subcomponents, just execute behavior
-          execute_behavior
-        end
-      end
-
-      # Settle combinational paths, sample every pending register and
-      # RAM port, then publish all updates before settling again. A parent
-      # and its children must see each other's values from before the edge.
-      def propagate_subcomponents
-        max_iterations = 100
-
-        stabilize_component_hierarchy(self, max_iterations: max_iterations)
-
-        rising_edges = []
-        collect_component_rising_edges(self, rising_edges)
-        # Sampling only queues updates, including asynchronous resets.
-        # Without any pending updates the first settle is still valid.
-        return if rising_edges.empty?
-
-        rising_edges.each(&:update_outputs)
-
-        stabilize_component_hierarchy(self, max_iterations: max_iterations)
-      end
-
-      def sequential_component_node?(component)
-        return true if component.respond_to?(:memory_clocks) && !component.memory_clocks.empty?
-
-        component.respond_to?(:sample_inputs) &&
-          component.class.respond_to?(:sequential_defined?) &&
-          component.class.sequential_defined?
-      end
-
-      # A register and one or more memory ports may share a clock. Detect
-      # that edge once per component, before any register or RAM is updated.
-      def sample_clock_edges(clocks)
-        @_prev_clk_by_name ||= {}
-        rising = {}
-        clocks.each do |clock|
-          value = resolve_wire(clock)&.get || 0
-          # An inverted clock can start high without having seen an edge.
-          prior = @_prev_clk_by_name.fetch(clock) { @inputs.key?(clock) ? 0 : value }
-          rising[clock] = true if prior == 0 && value == 1
-          @_prev_clk_by_name[clock] = value
-        end
-        rising
-      end
-
-      def component_state_snapshot
-        # Ports and wires have a fixed order throughout a settle pass.
-        # Compare the values without building a composite key for every wire.
-        wires = @outputs.values.concat(@internal_signals.values)
-        wires.concat(@sibling_wires) if @sibling_wires
-        wires.map!(&:get)
-      end
-
-      # Opt in for hierarchies whose combinational blocks depend only on
-      # wires. Custom behavior can read external state, so leave it off by
-      # default. Clock sampling and register updates always run separately.
-      # A fixed DSL hierarchy can also reuse its expression trees. The
-      # sampled input, register and memory values are always read anew.
-      def cache_combinational_behavior!(static_expressions: false)
-        @behavior_snapshots = Sim.identity_hash
-        if static_expressions
-          @simulation_contexts = Sim.identity_hash
-          @subcomponents.each_value do |child|
-            child.cache_combinational_behavior!(static_expressions: true)
-          end
-        end
-        self
-      end
-
-      def simulation_context_for(definition)
-        return yield unless @simulation_contexts
-
-        @simulation_contexts[definition] ||= yield
-      end
-
-      def behavior_changed?(component)
-        return true unless @behavior_snapshots
-        return true unless component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
-        return true if component.respond_to?(:mem_read)
-
-        # The block can read its own outputs and internal signals. Compare
-        # the values from before evaluation so feedback still settles.
-        values = component.inputs.values.concat(component.outputs.values)
-        values.concat(component.internal_signals.values).map!(&:get)
-        return false if @behavior_snapshots[component] == values
-
-        @behavior_snapshots[component] = values
-        true
-      end
-
-      def settle_behavior(component)
-        component.settle_memory_outputs if component.respond_to?(:settle_memory_outputs)
-        return unless component.class.respond_to?(:behavior_defined?) && component.class.behavior_defined?
-
-        component.execute_behavior if behavior_changed?(component)
-      end
-      private :behavior_changed?, :settle_behavior
-
-      def stabilize_component_hierarchy(component, max_iterations:)
-        iterations = 0
-
-        while iterations < max_iterations
-          old_values = component.component_state_snapshot
-
-          settle_behavior(component)
-
-          component.instance_variable_get(:@subcomponents)&.each_value do |sub|
-            if sub.instance_variable_get(:@subcomponents)&.any?
-              stabilize_component_hierarchy(sub, max_iterations: max_iterations)
-            elsif sequential_component_node?(sub)
-              # Clocked leaves may also expose combinational outputs.
-              settle_behavior(sub)
-            elsif behavior_changed?(sub)
-              sub.propagate
+    def initialize_definition(name, definition, frame = nil)
+      definition.require_simulation!(:ruby) unless frame
+      @name, @definition, @cycle = name, definition, 0
+      @frame = frame || Typed::Frame.new(definition)
+      @frame.component = self
+      @inputs, @outputs, @internal_signals, @subcomponents = {}, {}, {}, {}
+      @output_pins = []
+      definition.params.each { |key, value| instance_variable_set(:"@#{key}", value) }
+      definition.ports.each do |key, port|
+        port.type.each_leaf do |path, leaf, _|
+          pin = path.empty? ? key : [key, *path].join('_').to_sym
+          if Typed.input_leaf?(port, path)
+            input(pin, width: leaf.width).on_change do |value|
+              @frame.inputs[[port.id, *path]] = leaf.cast(value.to_i)
+              @frame.clear
             end
+          else
+            @output_pins << [output(pin, width: leaf.width), port.id, path]
           end
-
-          settle_behavior(component)
-
-          iterations += 1
-          break if component.component_state_snapshot == old_values
         end
       end
-
-      def collect_component_rising_edges(component, rising_edges)
-        # A hierarchy can contain registers at every level, including the
-        # root. Sample every level before publishing any new value.
-        rising_edges << component if sequential_component_node?(component) && component.sample_inputs
-        component.instance_variable_get(:@subcomponents)&.each_value do |sub|
-          collect_component_rising_edges(sub, rising_edges)
-        end
+      definition.items.each_with_index do |item, id|
+        next unless item[:op] == :wire
+        value = definition.values.fetch(id)
+        next if value.type.aggregate?
+        signal(item[:name], width: value.width)
       end
-
-      # Execute the behavior block for simulation
-      def execute_behavior
-        self.class.execute_behavior_for_simulation(self)
+      initialize_memories
+      @frame.children.each do |id, child|
+        key = definition.items.fetch(id).fetch(:name)
+        component = child.definition.klass.allocate
+        component.send(:initialize_definition, "#{name}.#{key}", child.definition, child)
+        @subcomponents[key] = component
+        instance_variable_set(:"@#{key}", component) unless instance_variable_defined?(:"@#{key}")
       end
+      setup_ports
+      @frame.initialize_clocks unless frame
+    end
+    private :initialize_definition
 
-      # Get input value by name
-      def in_val(name)
-        @inputs[name]&.get || 0
-      end
+    def setup_ports
+    end
 
-      # Set output or internal signal value by name
-      def out_set(name, val)
-        if @outputs[name]
-          @outputs[name].set(val)
-        elsif @internal_signals && @internal_signals[name]
-          @internal_signals[name].set(val)
-        end
-      end
+    def input(key, width: 1)
+      @inputs[key] = Sim::Wire.new("#{@name}.#{key}", width: width)
+    end
 
-      # Convenience method to set an input
-      def set_input(name, value)
-        @inputs[name]&.set(value)
-      end
+    def output(key, width: 1)
+      @outputs[key] = Sim::Wire.new("#{@name}.#{key}", width: width)
+    end
 
-      # Convenience method to get an output
-      def get_output(name)
-        @outputs[name]&.get
-      end
+    def signal(key, width: 1)
+      @internal_signals[key] = Sim::Wire.new("#{@name}.#{key}", width: width)
+    end
 
-      def inspect
-        ins = @inputs.map { |k, v| "#{k}=#{v.get}" }.join(', ')
-        outs = @outputs.map { |k, v| "#{k}=#{v.get}" }.join(', ')
-        "#<#{self.class.name} #{@name} in:(#{ins}) out:(#{outs})>"
+    # Hosts can attach behavioral peripherals after constructing a testbench.
+    # These are separate live devices and have no synthesizable definition.
+    def add_subcomponent(key, component)
+      raise ArgumentError, "Duplicate instance #{key}" if @subcomponents.key?(key)
+      (@peripherals ||= []) << component
+      @subcomponents[key] = component
+    end
+
+    def resolve_wire(ref)
+      if ref.is_a?(Array)
+        instance, key = ref
+        return @subcomponents.fetch(instance).resolve_wire(key)
       end
+      @inputs[ref] || @outputs[ref] || @internal_signals[ref]
+    end
+
+    def backend = :ruby
+    def set_input(pin, value) = @inputs.fetch(pin).set(value)
+    def get_output(pin) = @outputs.fetch(pin).get
+    def in_val(pin) = @inputs.fetch(pin).get
+    def out_set(pin, value) = (@outputs[pin] || @internal_signals.fetch(pin)).set(value)
+    def read_reg(key) = @frame.register(key)
+    def write_reg(key, value) = @frame.set_register(key, value)
+    def storage_snapshot
+      raise Typed::Unsupported, 'Cannot compile dynamically attached peripherals' if @peripherals
+      @frame.storage_snapshot
+    end
+
+    def initialize_memories
+      @_memory_arrays = definition.storage_ids.transform_values { |id| @frame.banks.fetch(id) }
+      @_memory_arrays.each do |key, bank|
+        instance_variable_set(:"@#{key}", bank) unless instance_variable_defined?(:"@#{key}")
+      end
+    end
+
+    def mem_read(key, address)
+      words = @_memory_arrays.fetch(key)
+      address.between?(0, words.size - 1) ? words[address] || 0 : 0
+    end
+
+    def mem_write(key, address, data, width)
+      words = @_memory_arrays.fetch(key)
+      return unless address.between?(0, words.size - 1)
+      words[address] = data & ((1 << width) - 1)
+      @frame.clear
+    end
+
+    def write_leaf(port, path, value)
+      key = definition.items.fetch(port.id)[:name]
+      key = [key, *path].join('_').to_sym unless path.empty?
+      @inputs.fetch(key).set(value)
+    end
+
+    def read_leaf(port, path) = @frame.read(port.id, path)
+    def evaluate = sample(false)
+    def commit = sample(true)
+
+    def propagate
+      sample(true)
+    end
+
+    # Existing CPU harnesses opt into memoization. A frame already caches
+    # every operation until a pin or state change invalidates the sample.
+    def cache_combinational_behavior!(static_expressions: false) = self
+
+    def sample(commit)
+      check_deadline if commit
+      changes, events = [], []
+      @frame.sample(commit, changes, events)
+      changes.each(&:call)
+      @frame.clear
+      @cycle += 1 if commit
+      @output_pins.each do |wire, id, path|
+        wire.set(@frame.read(id, path) || 0)
+      end
+      @peripherals&.each(&:propagate)
+      @waves&.capture(self)
+      process_events(events) unless events.empty?
+      self
+    end
+
+    def inspect
+      "#<#{self.class.name} #{@name} cycle=#{@cycle}>"
     end
   end
 end
