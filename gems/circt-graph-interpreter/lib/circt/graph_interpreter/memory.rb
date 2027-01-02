@@ -9,16 +9,16 @@ module CIRCT
       attr_reader :size
       alias length size
 
-      def initialize(session, path, size, &changed)
+      def initialize(frame, path, size)
         super()
-        @session, @path, @size, @changed = session, path, size, changed
+        @frame, @path, @size = frame, path, size
         freeze
       end
 
       def [](index, *rest)
         return to_a[index, *rest] unless index.is_a?(Integer) && rest.empty?
         index += size if index.negative?
-        @session.read_memory(@path, offset: index).first if index.between?(0, size - 1)
+        @frame.storage.read_memory(@path, offset: index).first if index.between?(0, size - 1)
       end
       alias at []
       alias slice []
@@ -32,18 +32,18 @@ module CIRCT
         end
         index += size if index.negative?
         raise IndexError, "Address outside #{@path}" unless index.between?(0, size - 1)
-        @session.write_memory(@path, data, offset: index)
-        @changed.call
+        @frame.storage.write_memory(@path, data, offset: index)
+        @frame.clear
         data.first
       end
 
-      def to_a = @session.read_memory(@path, count: size)
+      def to_a = @frame.storage.read_memory(@path, count: size)
       alias to_ary to_a
 
       def replace(words)
         raise IndexError, "Expected #{size} words for #{@path}" unless words.size == size
-        @session.write_memory(@path, words)
-        @changed.call
+        @frame.storage.write_memory(@path, words)
+        @frame.clear
         self
       end
 

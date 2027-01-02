@@ -21,7 +21,7 @@ module CIRCT
           @session, @observers = root.session, root.observers
         end
         @banks = definition.storage_ids.values.to_h do |id|
-          bank = Memory.new(@session, path(id), definition.items.fetch(id).fetch(:depth)) { clear }
+          bank = Memory.new(self, path(id), definition.items.fetch(id).fetch(:depth))
           [id, bank]
         end
         @children = definition.children.to_h do |id, child|
@@ -53,13 +53,20 @@ module CIRCT
         @root.signal(path(id, suffix))
       end
 
+      # Direct storage access must see the current reset level, including
+      # in a child. Leave any rising edge available to commit.
+      def storage
+        @root.settle
+        @session
+      end
+
       def register(name)
-        @session.read_register(path(definition.state_registers.fetch(name).id))
+        storage.read_register(path(definition.state_registers.fetch(name).id))
       end
 
       def set_register(name, value)
         reg = definition.state_registers.fetch(name)
-        @session.write_register(path(reg.id), reg.type.cast(value))
+        storage.write_register(path(reg.id), reg.type.cast(value))
         clear
       end
 
@@ -71,9 +78,13 @@ module CIRCT
 
       attr_reader :session, :cache
 
+      def settle
+        sample(false) unless @pending.empty?
+      end
+
       def signal(key)
         raise Error, 'Graph interpreter session is closed' if @session.closed?
-        sample(false) unless @pending.empty?
+        settle
         @cache.fetch(key) { @cache[key] = @session.peek(key) }
       end
 

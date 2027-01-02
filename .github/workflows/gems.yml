@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-rb-examples
-          ref: 7e2aa78adf48e13bc9372c3dd9fb9933ea1a70af
+          ref: 14cfd683acb9743b314b58cf72e4eb1ae22d4745
           path: circt-rb-examples
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable

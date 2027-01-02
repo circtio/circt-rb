@@ -25,6 +25,23 @@ module GraphInterpreterTest
     attr_reader :bank
   end
 
+  class MemoryReset < CIRCT::Component
+    clocked!
+    input :enable, bool
+    input :addr, uint(1)
+    output :active, uint(1)
+    output :q, uint(8)
+    memory :bank, depth: 2, width: 1
+    async_read :active, from: :bank, addr: :addr
+    attr_reader :bank
+    behavior do
+      reset_line = (enable & active).as_async_reset
+      held = reg(:held, uint(8), reset: reset_line, init: 19, preset: 42)
+      held <= held
+      q <= held
+    end
+  end
+
   class GeneratedClock < CIRCT::Component
     clocked!
     input :valid, bool
@@ -209,11 +226,36 @@ module GraphInterpreterTest
     end
   end
 
+  def memory_reset
+    Graph.open(MemoryReset) do |sim|
+      sim.poke(:enable, 1).evaluate
+      sim.poke(:enable, 0).write_memory(:bank, [1])
+      raise 'RAM write used stale inputs' unless sim.peek(:q) == 42
+      raise 'RAM read port was not connected' unless sim.poke(:enable, 1).peek(:q) == 19
+    end
+    dut = MemoryReset.new
+    dut.set_input(:enable, 1)
+    dut.propagate
+    dut.set_input(:enable, 0)
+    dut.bank[0] = 1
+    dut.expect(:q, 42)
+    dut.poke(:enable, 1).expect(:q, 19)
+  ensure
+    dut&.close
+  end
+
   def classic
     dut = Classic.new
     raise unless dut.backend == :graph && dut.read_reg(:q) == 19 && dut.storage_snapshot.nil?
+    dut.set_input(:rst, 1)
+    dut.propagate
+    dut.set_input(:rst, 0)
     dut.write_reg(:q, 0x103)
+    raise 'Used the previous reset level for a register write' unless dut.read_reg(:q) == 3
     dut.expect(:q, 3)
+    dut.set_input(:rst, 1)
+    raise 'Register read ignored an asynchronous reset' unless dut.read_reg(:q) == 19
+    dut.set_input(:rst, 0)
     dut.bank[1, 2] = [7, 11]
     dut.poke(:addr, 1).expect(:word, 7)
     dut.poke(:we, 1).poke(:data, 5).poke(:clk, 1).commit
@@ -226,6 +268,11 @@ module GraphInterpreterTest
       raise unless model.read_register(:q_reg) == 19 && model.read_memory(:bank, count: 4) == [0] * 4
       model.write_register(:q_reg, 22).write_memory(:bank, [33], offset: 0)
       raise unless model.peek(:q) == 22 && model.peek(:word) == 33
+      model.poke(:rst, true)
+      raise 'Raw register read ignored reset' unless model.read_register(:q_reg) == 19
+      model.poke(:rst, false).poke(:data, 8).poke(:clk, 1).write_register(:q_reg, 3)
+      raise 'Raw register write used stale inputs' unless model.peek(:q) == 3
+      raise 'Settling the reset consumed the clock' unless model.commit.read_register(:q_reg) == 8
       model.reset
       raise unless model.peek(:q) == 19 && model.peek(:word) == 0
     end
@@ -240,5 +287,6 @@ GraphInterpreterTest.hardware
 GraphInterpreterTest.raw_events
 GraphInterpreterTest.generated_clock
 GraphInterpreterTest.classic
+GraphInterpreterTest.memory_reset
 abort 'Graph interpreter loaded a compiler or compiled backend' if defined?(CIRCT::Compiler) || defined?(CIRCT::Session)
 puts "Verified #{vectors} graph vectors, raw handles, verification events and Ruby components."

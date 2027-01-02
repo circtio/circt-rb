@@ -331,6 +331,15 @@ module SingleElaboration
   end
 
   def check
+    # Source import sessions evaluate each generated tree in a fresh
+    # namespace. Its temporary Ruby object address must never enter RTL.
+    2.times do
+      namespace = Module.new
+      group = namespace.const_set(:GeneratedBlock, Module.new)
+      probe = group.const_set(:SessionProbe, Class.new(CIRCT::Component) { input :data })
+      raise "Unstable module name #{probe.module_name}" unless probe.module_name == 'generated_block_session_probe'
+      raise unless probe.elaborate.native_graph.fetch(:top) == 'generated_block_session_probe'
+    end
     scoped_names
     derived_edges
     state

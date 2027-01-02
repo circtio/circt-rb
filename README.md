@@ -144,7 +144,7 @@ with Git symlinks enabled. If you already have
 start in `packages/circt-rb` and skip the clone commands.
 
 ```sh
-git clone https://github.com/circtio/circt-rb.git
+git clone -b codex/portable-graph https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
 git -C circt-host checkout --detach c4793902a63d5478c2d7b69f46540a48d01e4165
 git clone https://github.com/circtio/circt-runtime.git

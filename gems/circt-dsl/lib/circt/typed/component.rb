@@ -46,7 +46,10 @@ module CIRCT
       end
 
       def verilog_module_name
-        parts = name.to_s.split('::').reject { |p| %w[RHDL HDL Examples].include?(p) }
+        # An importer can load a design inside an anonymous module. Ruby
+        # prefixes its constants with #<Module:0x...>, which is process-local.
+        qualified = name.to_s.sub(/\A#<[^>]+>::/, '')
+        parts = qualified.split('::').reject { |p| %w[RHDL HDL Examples].include?(p) }
         parts.empty? ? 'Anonymous' : parts.map(&:underscore).join('_')
       end
 

@@ -38,7 +38,9 @@ to require Rust. Missing libraries and unsupported operations raise errors.
 `circt.construction.v2` graph. Raw sessions use dotted signal names such as
 `left.q` or `packet.words.0`. Results are Ruby integers, with `nil` for
 unknown values. `poke` stages inputs. `evaluate` and `peek` settle them,
-while `commit` samples pending edges. `step` pulses clocks and leaves them low.
+while `commit` samples pending edges. Register and memory access first
+settles pending input changes, including asynchronous resets, without
+consuming a clock edge. `step` pulses clocks and leaves them low.
 Use `run(inputs:, outputs:, commit:)` for one named request, `vectors` for a list or
 `batch(inputs:, outputs:, rows:, commit:)` for repeated pin orders.
 `snapshot` and `restore` save and restore session state. The raw session's
