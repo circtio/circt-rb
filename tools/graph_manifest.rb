@@ -23,7 +23,8 @@ Dir.mktmpdir('circt-cargo') do |temporary|
       file = File.join(dest, name)
       content = entry.read
       if name == 'Cargo.toml'
-        # An installed library does not include Cargo integration tests.
+        # The gem ships its own documentation and compiles only the library.
+        content = content.sub(/^readme = ".*"$/, 'readme = false')
         content = content.gsub(/^\[\[test\]\]\n(?:[^\[].*\n)*?\n/, '')
       end
       File.binwrite(file, content) if write
