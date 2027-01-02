@@ -8,11 +8,11 @@ module RHDL
       class_methods do
         def input_bundle(name, bundle_class, flipped: false)
           fields = bundle_class.fields.to_h do |field|
-            direction = flipped ? field.flipped_direction : field.direction
             type = uint(field.width)
-            [field.name, direction == :input ? type.flipped : type]
+            [field.name, field.direction == :input ? type.flipped : type]
           end
-          io(name, bundle(**fields))
+          type = bundle(**fields)
+          io(name, flipped ? type.flipped : type)
         end
 
         def output_bundle(name, bundle_class, flipped: true)

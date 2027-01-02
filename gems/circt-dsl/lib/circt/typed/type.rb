@@ -22,7 +22,7 @@ module CIRCT
         end
         raise Error, 'Vector length cannot be negative' if length.is_a?(Integer) && length.negative?
         raise Error, 'Expected typed vector element' if kind == :vec && !element.is_a?(Type)
-        if @fields && !@fields.all? { |name, type| name.to_s.match?(/\A[a-zA-Z_][\w$]*\z/) && type.is_a?(Type) }
+        if @fields && !@fields.all? { |name, type| name.to_s.match?(/\A[\w$]+\z/) && type.is_a?(Type) }
           raise Error, 'Bundle fields need names and hardware types'
         end
 

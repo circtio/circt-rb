@@ -158,8 +158,11 @@ module CIRCT
                  (%i[input output].include?(item[:op]) && key.to_s.match?(/\A[a-zA-Z_][\w$-]*[?!]?\z/))
             raise Error, "Invalid name #{key} at #{loc.join(':')}"
           end
-          raise Error, "Duplicate name #{key}" if @names.key?(key)
-          raise Error, "Duplicate flattened port #{key} at #{loc.join(':')}" if @pin_aliases.key?(key)
+          if item[:op] == :instance && @ports.key?(key)
+            raise Error, "Instance conflicts with port #{key} at #{loc.join(':')}"
+          end
+          raise Error, "Duplicate name #{key} at #{loc.join(':')}" if @names.key?(key)
+          raise Error, "Conflicting flattened port #{key} at #{loc.join(':')}" if @pin_aliases.key?(key)
           @names[key] = value
           # Pins such as load, freeze and add can shadow Ruby or DSL methods.
           # Only the bare name inside generator code denotes the signal.
@@ -205,7 +208,7 @@ module CIRCT
         if type.aggregate?
           type.each_leaf do |path, _, _|
             key = [name, *path].join('_').to_sym
-            raise Error, "Duplicate flattened port #{key} at #{loc.join(':')}" if @names.key?(key) || @pin_aliases.key?(key)
+            raise Error, "Conflicting flattened port #{key} at #{loc.join(':')}" if @names.key?(key) || @pin_aliases.key?(key)
             @pin_aliases[key] = [name.to_sym, *path]
           end
         end
