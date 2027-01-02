@@ -121,9 +121,17 @@ module CIRCT
 
       def case_expr(selector, cases, width:, default: nil)
         selector = coerce_value(selector)
-        pairs = cases.map do |labels, arm|
-          test = Array(labels).map { |label| selector == label }.reduce(:|)
-          [test, arm]
+        pairs = cases.filter_map do |labels, arm|
+          # Match labels as mathematical integers. Masking an unreachable
+          # negative label would shadow a valid positive one. Keep the width
+          # determined from all choices, including unreachable arms.
+          tests = Array(labels).filter_map do |label|
+            if label.is_a?(Integer) && selector.type.width
+              next unless selector.type.cast(label) == label
+            end
+            selector == label
+          end
+          [tests.reduce(:|), arm] unless tests.empty?
         end
         choose(pairs, default || 0, width)
       end

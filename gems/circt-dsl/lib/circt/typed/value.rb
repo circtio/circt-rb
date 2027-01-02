@@ -119,7 +119,11 @@ module CIRCT
           return reinterpret(prim(op, uint, rhs)) if %i[and or xor].include?(op)
           wrap = %i[add_wrap sub_wrap].include?(op)
           value = prim(op, signed? ? sint : uint, rhs, signed: signed? && wrap)
-          return value.resize(width) if op == :rem && !signed? && type.width
+          if op == :div || op == :rem
+            # The DSL specifies zero for a zero divisor on every backend.
+            value = owner.typed_mux(rhs.reduce_or, value, owner.lit(0, type: value.type))
+            return value.resize(width) if op == :rem && !signed? && type.width
+          end
           op == :sub && !signed? ? value.as_uint : value
         end
       end
