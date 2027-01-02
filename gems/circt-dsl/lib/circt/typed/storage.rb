@@ -9,6 +9,7 @@ module CIRCT
 
       def declare_storage
         @storage_ids, @storage, @storage_clocks = {}, {}, {}
+        @writers = klass._memory_ports.select { |port| port.kind == :write }.group_by(&:memory)
         klass._memories.each do |name, bank|
           storage_at(bank.element.loc) do
             type = bank.element.resolve(self)
@@ -31,10 +32,14 @@ module CIRCT
             enable = storage_enable(port.enable)
             if port.kind == :write
               raise Error, "Read-only memory #{port.memory}" if klass._memories.fetch(port.memory).readonly
-              enable &= valid_address(bank, addr) if address_guard?(bank, addr)
+              if address_guard?(bank, addr)
+                valid = valid_address(bank, addr)
+                enable &= valid
+                addr = mux(valid, addr, 0)
+              end
               bank.write(addr, self[port.data].resize(bank.type.width), enable: enable, clock: storage_clock(port.clock))
             else
-              data = storage_read(bank, addr)
+              data = storage_read(bank, addr, port.clock)
               out = self[port.data]
               if port.clock
                 # A synchronous read samples pre-edge data and holds the last
@@ -123,10 +128,19 @@ module CIRCT
         addr < lit(bank.depth, width: addr.width)
       end
 
-      def storage_read(bank, addr)
-        # The guard must precede narrowing the address to the physical index.
-        data = bank.read(addr, clock: storage_clock(nil))
-        address_guard?(bank, addr) ? mux(valid_address(bank, addr), data, 0) : data
+      def storage_read(bank, addr, clock = nil)
+        # A physical RAM read port carries its clock even when a separate
+        # register samples the data. For combinational reads use the writer
+        # at the same address, then the first writer, or tie low for ROM.
+        if !clock && (writers = @writers[bank.name])
+          match = writers.find { |port| self[port.addr].id == addr.id }
+          clock = (match || writers.first).clock
+        end
+        # Keep the physical address in range even for an ignored read. The
+        # validity test must precede narrowing to the RAM index width.
+        valid = valid_address(bank, addr) if address_guard?(bank, addr)
+        data = bank.read(valid ? mux(valid, addr, 0) : addr, clock: storage_clock(clock))
+        valid ? mux(valid, data, 0) : data
       end
 
       def connect_table(table)
