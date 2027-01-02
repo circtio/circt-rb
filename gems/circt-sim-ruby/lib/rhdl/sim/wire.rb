@@ -28,11 +28,11 @@ module RHDL
       end
 
       def get
-        @value.to_i
+        value.to_i
       end
 
       def bit(index)
-        @value[index]
+        value[index]
       end
 
       def on_change(&block)
@@ -48,8 +48,31 @@ module RHDL
       end
 
       def to_s
-        "#{@name}[#{@width}]=#{@value}"
+        "#{@name}[#{@width}]=#{value}"
       end
+    end
+
+    # Read internal signals and child pins on demand. Only wires with a
+    # listener need to be sampled after a hierarchy commits its state.
+    class FrameWire < Wire
+      def initialize(name, width:, frame:, id:, path: [])
+        super(name, width: width)
+        @frame, @id, @path = frame, id, path
+      end
+
+      def value
+        SignalValue.new(@frame.read(@id, @path) || 0, width: @width)
+      end
+
+      def on_change(&block)
+        if @listeners.empty?
+          @value = value
+          @frame.observers << self
+        end
+        super
+      end
+
+      def refresh = set(value)
     end
   end
 end

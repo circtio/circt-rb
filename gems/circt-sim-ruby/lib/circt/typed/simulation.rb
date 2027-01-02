@@ -5,12 +5,14 @@ module CIRCT
     # One frame per hardware instance, even when instances share a generated
     # definition. A sample reads only the old state of the whole hierarchy.
     class Frame
-      attr_reader :definition, :inputs, :path, :children, :banks, :revision
+      EMPTY = [].freeze
+      attr_reader :definition, :path, :children, :banks, :revision, :observers
 
       def initialize(definition, parent = nil, instance = nil)
         @definition, @parent, @instance = definition, parent, instance
         @inputs, @state, @levels = {}, {}, {}
         @revision = parent ? parent.revision : [0]
+        @observers = parent ? parent.observers : []
         @memo, @busy = {}, {}
         @latches = definition.latches.values.to_h { |value| [value.id, 0] }
         @path = parent ? "#{parent.path}#{parent.definition.items[instance][:name]}." : ''
@@ -23,14 +25,14 @@ module CIRCT
         definition.state_registers.each do |name, reg|
           value = definition.state_defaults[name]
           reg.type.each_leaf do |path, _, _|
-            @state[[reg.id, *path]] = value.nil? ? 0 : path.reduce(value, :[])
+            @state[leaf_key(reg.id, path)] = value.nil? ? 0 : path.reduce(value, :[])
           end
         end
         @registers.each do |id|
           values = item(id)[:preset]
           next unless values
           type(id).each_leaf.with_index do |(path, _, _), i|
-            @state[[id, *path]] = Integer(values.fetch(i), 10)
+            @state[leaf_key(id, path)] = Integer(values.fetch(i), 10)
           end
         end
         @banks = {}
@@ -65,13 +67,22 @@ module CIRCT
         @revision[0] += 1
       end
 
+      # Scalar values already have a unique item id. Only aggregate leaves
+      # need an additional path in the input, state and evaluation tables.
+      def leaf_key(id, path) = path.empty? ? id : [id, *path]
+
+      def drive(id, path, value)
+        @inputs[leaf_key(id, path)] = value
+        clear
+      end
+
       def register(name)
-        @state.fetch([definition.state_registers.fetch(name).id])
+        @state.fetch(definition.state_registers.fetch(name).id)
       end
 
       def set_register(name, value)
         reg = definition.state_registers.fetch(name)
-        @state[[reg.id]] = reg.type.cast(value)
+        @state[reg.id] = reg.type.cast(value)
         clear
       end
 
@@ -91,12 +102,12 @@ module CIRCT
       def item(id) = @definition.items.fetch(id)
       def type(id) = @definition.types.fetch(id)
 
-      def read(id, path = [])
+      def read(id, path = EMPTY)
         if @seen != @revision[0]
           @seen = @revision[0]
           @memo.clear
         end
-        key = path.empty? ? id : [id, *path]
+        key = leaf_key(id, path)
         return @memo[key] if @memo.key?(key)
         if @busy[key]
           return @latches.fetch(id) if @latches.key?(id)
@@ -104,7 +115,7 @@ module CIRCT
         end
         @busy[key] = true
         begin
-          value = evaluate(id, path)
+          value = evaluate(id, path, key)
           ty = path.empty? ? type(id) : type(id)[*path]
           value = ty.cast(value)
           @latches[id] = value if @latches.key?(id)
@@ -114,7 +125,7 @@ module CIRCT
         end
       end
 
-      def evaluate(id, path)
+      def evaluate(id, path, key)
         expr = item(id)
         case expr[:op]
         when :callback
@@ -131,7 +142,7 @@ module CIRCT
         when :input, :output
           port = @definition.values[id]
           if Typed.input_leaf?(port, path)
-            @parent ? @parent.driver(@instance, [expr[:name], *path]) : @inputs.fetch([id, *path], 0)
+            @parent ? @parent.driver(@instance, [expr[:name], *path]) : @inputs.fetch(key, 0)
           else
             driver(id, path)
           end
@@ -145,7 +156,7 @@ module CIRCT
           if async?(expr[:reset]) && read(expr[:reset]) == 1
             read(expr[:init], path)
           else
-            @state[[id, *path]]
+            @state[key]
           end
         when :instance
           child = @children.fetch(id)
@@ -164,16 +175,17 @@ module CIRCT
       end
 
       def async_input?(instance, name)
-        driver = @definition.drivers.fetch(instance, []).reverse_each.find { |path, _, _| path == [name] }
+        driver = @definition.drivers.fetch(instance, EMPTY).reverse_each.find { |path, _, _| path == [name] }
         driver && async?(driver.fetch(2))
       end
 
       def driver(id, path, hold = nil)
-        @definition.drivers.fetch(id, []).reverse_each do |keys, guards, src|
-          next unless keys.size == path.size && keys.each_with_index.all? do |key, k|
+        @definition.drivers.fetch(id, EMPTY).reverse_each do |keys, guards, src|
+          next unless keys.size == path.size
+          next unless keys.empty? || keys.each_with_index.all? do |key, k|
             (key.is_a?(Value) ? read(key.id) : key) == path[k]
           end
-          taken = guards.all? do |cond, positive|
+          taken = guards.empty? || guards.all? do |cond, positive|
             test = read(cond)
             return if test.nil?
             (test == 1) == positive
@@ -267,6 +279,8 @@ module CIRCT
       def sample(commit, changes, events)
         @latches.each_key { |id| read(id) }
         @children.each_value { |child| child.sample(commit, changes, events) }
+        return if @registers.empty? && @writes.empty? && @reads.empty? && definition.checks.empty?
+
         next_state = {}
         clocks = {}
         @registers.each do |id|
@@ -278,7 +292,7 @@ module CIRCT
           active = rst && read(rst) == 1
           next unless edge || (active && async?(rst))
           type(id).each_leaf do |path, leaf, _|
-            key = [id, *path]
+            key = leaf_key(id, path)
             next_state[key] = leaf.cast(active ? read(reg[:init], path) : driver(id, path, @state[key]))
           end
         end

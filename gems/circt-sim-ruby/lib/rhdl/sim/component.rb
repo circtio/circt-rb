@@ -30,10 +30,13 @@ module CIRCT
       definition.ports.each do |key, port|
         port.type.each_leaf do |path, leaf, _|
           pin = path.empty? ? key : [key, *path].join('_').to_sym
-          if Typed.input_leaf?(port, path)
+          source = Typed.input_leaf?(port, path)
+          if frame
+            pins = source ? @inputs : @outputs
+            pins[pin] = Sim::FrameWire.new("#{@name}.#{pin}", width: leaf.width, frame: frame, id: port.id, path: path)
+          elsif source
             input(pin, width: leaf.width).on_change do |value|
-              @frame.inputs[[port.id, *path]] = leaf.cast(value.to_i)
-              @frame.clear
+              @frame.drive(port.id, path, leaf.cast(value.to_i))
             end
           else
             @output_pins << [output(pin, width: leaf.width), port.id, path]
@@ -44,7 +47,8 @@ module CIRCT
         next unless item[:op] == :wire
         value = definition.values.fetch(id)
         next if value.type.aggregate?
-        signal(item[:name], width: value.width)
+        key = item.fetch(:name)
+        @internal_signals[key] = Sim::FrameWire.new("#{@name}.#{key}", width: value.width, frame: @frame, id: id)
       end
       initialize_memories
       @frame.children.each do |id, child|
@@ -135,10 +139,6 @@ module CIRCT
       sample(true)
     end
 
-    # Existing CPU harnesses opt into memoization. A frame already caches
-    # every operation until a pin or state change invalidates the sample.
-    def cache_combinational_behavior!(static_expressions: false) = self
-
     def sample(commit)
       check_deadline if commit
       changes, events = [], []
@@ -149,6 +149,7 @@ module CIRCT
       @output_pins.each do |wire, id, path|
         wire.set(@frame.read(id, path) || 0)
       end
+      @frame.observers.each(&:refresh)
       @peripherals&.each(&:propagate)
       @waves&.capture(self)
       process_events(events) unless events.empty?
