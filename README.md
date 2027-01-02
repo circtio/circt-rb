@@ -36,7 +36,7 @@ simulation. The focused `circt-graph-interpreter` package provides the same
 simulator without the compiler. No FIRRTL generation, native code generation
 or external process is involved when stepping a design.
 
-Clone [the matching runtime](https://github.com/circtio/circt-runtime/tree/905d755b0d588d6b3f23a714f5cba3c23fd1b610)
+Clone [the matching runtime](https://github.com/circtio/circt-runtime/tree/c78e6c67b3e48e0ddd0753ca3468896e60aea566)
 beside this repository as described in [Set up the SDK](#set-up-the-sdk).
 Use a current stable Rust toolchain to build the library once. Run these
 commands from `circt-rb`.
@@ -144,7 +144,7 @@ git clone https://github.com/circtio/circt-rb.git
 git clone https://github.com/circtio/circt-host.git
 git -C circt-host checkout --detach c4793902a63d5478c2d7b69f46540a48d01e4165
 git clone https://github.com/circtio/circt-runtime.git
-git -C circt-runtime checkout --detach 905d755b0d588d6b3f23a714f5cba3c23fd1b610
+git -C circt-runtime checkout --detach c78e6c67b3e48e0ddd0753ca3468896e60aea566
 cd circt-rb
 bundle install
 bundle exec circt --help

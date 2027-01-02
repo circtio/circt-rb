@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: circtio/circt-runtime
-          ref: 905d755b0d588d6b3f23a714f5cba3c23fd1b610
+          ref: c78e6c67b3e48e0ddd0753ca3468896e60aea566
           path: circt-runtime
           persist-credentials: false
       - uses: actions/checkout@v4
