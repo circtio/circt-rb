@@ -6,9 +6,7 @@ module CIRCT
       def compile(monitors: nil, clocks: nil)
         raise Unsupported, 'Compilation is unavailable in the minimal Ruby runtime' if RHDL.minimal_runtime?
         RHDL::DSL.require_compiler!
-        graph = native_graph(monitors: monitors)
-        clocks.concat(ClockHarness.attach(graph)) if clocks
-        CIRCT::Design.from_typed_graph(graph)
+        CIRCT::Design.from_definition(self, monitors: monitors, clocks: clocks)
       end
     end
   end
