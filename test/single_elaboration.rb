@@ -130,6 +130,24 @@ module SingleElaboration
     reject(/instance|binding/i) { board.elaborate(bindings: {missing: stub}) }
   end
 
+  def projection
+    generator = Class.new(CIRCT::Component) do
+      clocked!
+      parameter :bits, default: 8
+      input :a, type: uint(:bits)
+      wire :tmp, -> { self[:a].type }
+      output :echo, -> { self[:tmp].type }
+      behavior { tmp <= a; echo <= tmp }
+    end
+    pins = generator.component_port_defs(bits: 5).to_h { |pin| [pin[:name], pin[:width]] }
+    signals = generator._signal_defs(bits: 5)
+    dut = generator.elaborate(bits: 5)
+    raise 'Port inspection differs from elaboration' unless pins == dut.ports.transform_values(&:width)
+    raise 'Wire inspection cannot reuse port types' unless signals == [{name: :tmp, width: 5}]
+    reject(/duplicate|conflicting/i) { Class.new(generator) { input :a, width: 3 }.elaborate }
+    reject(/duplicate|conflicting/i) { Class.new(generator) { input :a, type: sint(8) }.elaborate }
+  end
+
   def arithmetic
     dut = Class.new(CIRCT::Component) do
       input :a, width: 8
@@ -297,6 +315,7 @@ module SingleElaboration
     choices
     arithmetic
     hierarchy
+    projection
     aggregates
     callback = Class.new(CIRCT::Component) do
       input :a

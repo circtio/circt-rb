@@ -36,17 +36,12 @@ module CIRCT
         @ancestors = ancestors + [signature]
         @loc = klass.blocks.first&.source_location || klass._sequential_blocks.first&.block&.source_location ||
                klass.declarations.first&.loc
-        if klass.clocked?
-          declare(:input, :clock, clock_type, loc: @loc)
-          declare(:input, :reset, klass.reset_kind || (ancestors.empty? ? bool : reset_type), loc: @loc)
-        end
-        klass.declarations.each do |decl|
-          type = decl.resolve(context)
-          # Generated modules can redeclare a scalar pin. The first binding
-          # determines that pin's type throughout the entire definition.
+        klass.each_declaration(context, root: ancestors.empty?, origin: @loc) do |decl, type|
+          # Generated modules can repeat the same scalar declaration.
+          # Retain its first default without hiding incompatible types.
           if %i[input output wire].include?(decl.kind) && (pin = @names[decl.name])
             if !type.aggregate? && !pin.type.aggregate? && @items[pin.id][:op] == decl.kind
-              next if decl.kind != :wire || (pin.type.compatible?(type) && pin.type.width == type.width)
+              next if pin.type.kind == type.kind && pin.type.compatible?(type) && pin.type.width == type.width
             end
             raise Error, "Duplicate name #{decl.name} at #{decl.loc.join(':')}"
           end

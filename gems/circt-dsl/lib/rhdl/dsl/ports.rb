@@ -161,14 +161,25 @@ module RHDL
           ).freeze
         end
 
+        # Visit ports and internal declarations in order, even when inspecting
+        # just one kind. A later type lambda may depend on any earlier pin.
+        def each_declaration(context, root: true, origin: nil)
+          if clocked?
+            reset = reset_kind || (root ? bool : reset_type)
+            {clock: clock_type, reset: reset}.each do |name, type|
+              decl = CIRCT::Typed::Declaration.new(:input, name, type, nil, {}, origin)
+              yield decl, decl.resolve(context)
+            end
+          end
+          declarations.each { |decl| yield decl, decl.resolve(context) }
+        end
+
         # The source inspector can list pins without running behavior blocks.
         # This is a projection of the declarations, never a second registry.
         def component_port_defs(params = {})
-          context = bind(params)
           pins = {}
-          declarations.each do |decl|
+          each_declaration(bind(params)) do |decl, type|
             next unless %i[input output io flat_io].include?(decl.kind)
-            type = decl.resolve(context)
             type = type.passive if %i[input output].include?(decl.kind)
             type.each_leaf do |path, field, flipped|
               name = if decl.kind == :flat_io
@@ -186,11 +197,12 @@ module RHDL
         alias _port_defs component_port_defs
 
         def _signal_defs(params = {})
-          context = bind(params)
-          declarations.filter_map do |decl|
+          signals = {}
+          each_declaration(bind(params)) do |decl, type|
             next unless %i[wire reg].include?(decl.kind)
-            {name: decl.name, width: decl.resolve(context).width}
+            signals[decl.name] ||= {name: decl.name, width: type.width}
           end
+          signals.values
         end
 
         def _ports(params = {})
