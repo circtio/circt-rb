@@ -42,16 +42,12 @@ require_relative 'sim/sequential_component'
 module RHDL
   module Sim
     class << self
-      # Wires, components and block definitions use object identity by
-      # default. mruby only provides the ordinary Hash implementation.
       def identity_hash
-        map = {}
-        map.compare_by_identity if map.respond_to?(:compare_by_identity)
-        map
+        {}.compare_by_identity
       end
     end
   end
 end
 
 require_relative 'sim/dsl'
-require 'circt/typed/simulation' unless RUBY_ENGINE == 'mruby'
+require 'circt/typed/simulation'

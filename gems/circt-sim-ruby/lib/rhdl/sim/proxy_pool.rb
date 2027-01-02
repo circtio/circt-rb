@@ -55,15 +55,8 @@ module RHDL
     # Thread-local pool accessor
     module ProxyPoolAccessor
       class << self
-        if Object.const_defined?(:Thread)
-          def pool
-            Thread.current[:rhdl_proxy_pool] ||= ProxyPool.new
-          end
-        else
-          # The browser runs a single mruby interpreter per worker.
-          def pool
-            @pool ||= ProxyPool.new
-          end
+        def pool
+          Thread.current[:rhdl_proxy_pool] ||= ProxyPool.new
         end
 
         def release_all
